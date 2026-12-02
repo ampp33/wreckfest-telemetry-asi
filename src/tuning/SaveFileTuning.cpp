@@ -295,7 +295,7 @@ std::map<std::string, int> ResolveTuningIndices(const std::vector<std::string>& 
                       L" (preset '" + WidenAscii(partIt->second) + L"')")
                          .c_str());
         } else {
-            DebugLog((L"tuning: save file " + WidenAscii(entry.category) + L" -- unrecognised preset '" +
+            DebugLog((L"tuning: save file " + WidenAscii(entry.category) + L" -- unrecognized preset '" +
                       WidenAscii(partIt->second) + L"', omitted")
                          .c_str());
         }

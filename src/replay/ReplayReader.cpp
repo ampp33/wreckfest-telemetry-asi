@@ -6,6 +6,7 @@
 
 #include "memory/Offsets.h"
 #include "memory/ProcessMemory.h"
+#include "strings/HashRegistry.h"
 #include "tuning/AssemblyTuning.h"
 
 namespace wreckfest_telemetry {
@@ -50,12 +51,43 @@ bool ReadCar(uintptr_t sim, ReplayCar& car) {
     return true;
 }
 
+// car `slot`'s health and sector damage from the damage_tracker block's data (see offsets::DAMAGE_*)
+void ReadDamage(uintptr_t damageData, int slot, ReplayCar& car) {
+    uintptr_t cd = damageData + static_cast<uint64_t>(slot) * DAMAGE_CAR_STRIDE;
+    auto maxHp = ReadI32(cd + DAMAGE_MAX_HP_OFF);
+    auto hp = ReadF32(cd + DAMAGE_HP_OFF);
+    auto sectors = ReadU64(cd + DAMAGE_SECTORS_OFF);
+    auto count = ReadI32(cd + DAMAGE_SECTORS_OFF + 8);
+    if (!maxHp || *maxHp <= 0 || !hp || !std::isfinite(*hp) || !sectors || !count || *count <= 0 ||
+        *count > DAMAGE_MAX_SECTORS) {
+        return;  // an empty seat (0 sectors) or not readable
+    }
+    std::vector<float> dmg(*count, 0.0f);
+    for (int s = 0; s < *count; ++s) {
+        uintptr_t e = *sectors + static_cast<uint64_t>(s) * DAMAGE_SECTOR_STRIDE;
+        auto id = ReadI32(e);
+        auto norm = ReadF32(e + DAMAGE_SECTOR_NORM_OFF);
+        if (!id || !norm || *id < 0 || *id >= *count || !std::isfinite(*norm)) return;
+        dmg[*id] = *norm;
+    }
+    car.health = std::clamp(*hp / static_cast<float>(*maxHp), 0.0f, 1.0f);
+    car.sectors = std::move(dmg);
+    car.has_damage = true;
+}
+
 }  // namespace
 
 std::vector<ReplayCar> ReadReplayCars(uintptr_t moduleBase, uintptr_t tableBase, const std::vector<uintptr_t>& slotAddrs) {
     std::vector<ReplayCar> out;
     if (slotAddrs.empty()) return out;
     auto sims = tableBase ? SimsBySlot(moduleBase, tableBase) : std::map<int, uintptr_t>{};
+    uintptr_t damageData = 0;  // 0 = no damage data this tick
+    int damageCount = 0;
+    if (auto desc = tableBase ? HashRegistryLookup(tableBase, DAMAGE_REGISTRY_NAME) : std::nullopt; desc && *desc >= 0x10000) {
+        auto data = ReadU64(*desc);
+        auto count = ReadI32(*desc + 8);
+        if (data && *data >= 0x10000 && count) damageData = static_cast<uintptr_t>(*data), damageCount = *count;
+    }
     const uintptr_t slot0 = *std::min_element(slotAddrs.begin(), slotAddrs.end());  // as ScrapePlayers
     for (uintptr_t addr : slotAddrs) {
         auto playerPtr = ReadU64(addr + OFF_PLAYER_PTR);
@@ -74,6 +106,7 @@ std::vector<ReplayCar> ReadReplayCars(uintptr_t moduleBase, uintptr_t tableBase,
         car.last_lap_ms = *last;
         auto sim = sims.find(car.slot);
         car.has_car = sim != sims.end() && ReadCar(sim->second, car);
+        if (damageData && car.slot < damageCount) ReadDamage(damageData, car.slot, car);
         out.push_back(car);
     }
     return out;

@@ -208,7 +208,9 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
     // scrape.slotAddrs, not the cache: the scraper only caches slots once someone's results validate (a
     // lap done), too late to see the green light in a session's first race.
     bool wasRecording = state.replay.Recording();
-    state.replay.Observe(ReadReplayCars(ctx.base, tableBase.value_or(0), scrape.slotAddrs));
+    auto raceStarted = ReadI32(ctx.base + offsets::RACE_STARTED_FLAG_OFF);  // the flag is the low byte
+    state.replay.Observe(raceStarted && (*raceStarted & 0xff) != 0,
+                         ReadReplayCars(ctx.base, tableBase.value_or(0), scrape.slotAddrs));
     if (state.replay.Recording() != wasRecording) {
         DebugLog(state.replay.Recording() ? L"replay: race start seen, recording" : L"replay: recording dropped");
     }

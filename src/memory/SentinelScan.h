@@ -8,8 +8,8 @@
 namespace wreckfest_telemetry {
 
 // Scans writable regions for the sentinel byte pattern that marks a
-// player-slot's start, used when the static pointer chain (FastFindSlots)
-// is stale after a game update. Returns candidate slot base addresses.
+// player-slot's start, used when the registry lookup (FastFindSlots)
+// doesn't resolve, e.g. after a game update renames the block. Returns candidate slot base addresses.
 std::vector<uintptr_t> ScanForSentinels(const std::vector<MemoryRegion>& regions);
 
 // Keeps the run of addresses spaced exactly SLOT_STRIDE apart (the real

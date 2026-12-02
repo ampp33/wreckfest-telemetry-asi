@@ -72,7 +72,7 @@ std::vector<std::string> ReadAssemblyPaths(uintptr_t assembly) {
 //
 // Names used to be found by scanning forward from the object for the first
 // name property, but everything past its 0x40 bytes is unrelated heap, so
-// that picked up neighbouring parts' names wherever the allocator put them
+// that picked up neighboring parts' names wherever the allocator put them
 // (wrong on native Windows, right by luck on Proton). Name link verified
 // live 2026-11-08 (Windows/Epic, Venom: Stock Bumper x2, None x3, Avenger
 // Bars) against the upgrades screen; weight verified 2026-10-10 (Combat

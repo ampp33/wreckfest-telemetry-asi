@@ -23,7 +23,7 @@ void ReplayRecorder::Clear() {
     samples_.clear();
 }
 
-void ReplayRecorder::Observe(const std::vector<ReplayCar>& cars) {
+void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& cars) {
     // the green light: lap timers moving, all the moving ones still near zero (a seat left over from an
     // earlier race can keep a stale timer, but it doesn't move)
     bool moving = false, nearZero = true;
@@ -39,14 +39,14 @@ void ReplayRecorder::Observe(const std::vector<ReplayCar>& cars) {
     }
     prevTimer_.clear();
     for (const auto& c : cars) prevTimer_[c.slot] = c.lap_timer_ms;
-    bool starting = moving && nearZero;
+    bool starting = raceStarted && moving && nearZero;
 
     // start, or start over when a race starts behind the recorded clock (restart, or the next race)
     if (starting && (!recording_ || maxTimer < lastClock_ - kRestartJumpMs)) {
         Clear();
         recording_ = true;
     }
-    if (!recording_) return;
+    if (!recording_ || !raceStarted) return;
     running_.insert(movedNow.begin(), movedNow.end());
 
     // line crossings: lap counter up AND a new last-lap time (the finish freeze bumps the counter alone)
@@ -88,15 +88,25 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
     auto racers = nlohmann::json::array();
     for (const auto* p : ordered) {
         // every roster entry gets a racer, all nulls if unrecorded, so racers[i] stays roster entry i
-        nlohmann::json x = nlohmann::json::array(), y = x, z = x, kmh = x, gear = x, pos = x, slip = x;
+        nlohmann::json x = nlohmann::json::array(), y = x, z = x, kmh = x, gear = x, pos = x, slip = x, hp = x, dmg = x;
         for (const auto& sample : samples_) {
             auto it = p->slot_index ? sample.find(*p->slot_index) : sample.end();
+            if (it != sample.end() && it->second.has_damage) {
+                // whole percent, rounded up like the HUD (68.2 shows 69); the 0.001 keeps a float 93.0000001 at 93
+                hp.push_back(std::lround(std::ceil(it->second.health * 100 - 0.001f)));
+                auto sectors = nlohmann::json::array();
+                for (float s : it->second.sectors) sectors.push_back(std::min(999L, std::lround(s * 100)));
+                dmg.push_back(sectors);
+            } else {
+                hp.push_back(nullptr);
+                dmg.push_back(nullptr);
+            }
             if (it == sample.end() || !it->second.has_car) {
                 for (auto* a : {&x, &y, &z, &kmh, &gear, &pos, &slip}) a->push_back(nullptr);
                 continue;
             }
             const ReplayCar& c = it->second;
-            x.push_back(std::lround(c.x * 10));  // decimetres
+            x.push_back(std::lround(c.x * 10));  // decimeters
             y.push_back(std::lround(c.y * 10));
             z.push_back(std::lround(c.z * 10));
             kmh.push_back(std::lround(c.speed_kmh));
@@ -108,6 +118,7 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
         }
         auto lap = p->slot_index ? laps_.find(*p->slot_index) : laps_.end();
         racers.push_back({{"x", x}, {"y", y}, {"z", z}, {"kmh", kmh}, {"gear", gear}, {"pos", pos}, {"slip", slip},
+                          {"hp", hp}, {"dmg", dmg},
                           {"laps_ms", lap != laps_.end() ? lap->second.laps_ms : std::vector<int>{}}});
     }
     nlohmann::json out = {{"version", kReplayFormatVersion}, {"t_ms", times_}, {"racers", racers}};

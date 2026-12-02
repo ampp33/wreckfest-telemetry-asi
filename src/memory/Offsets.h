@@ -10,13 +10,14 @@ namespace wreckfest_telemetry::offsets {
 constexpr int SLOT_STRIDE = 272;
 constexpr int MAX_PLAYERS = 24;
 
-// [[module_base + CHAIN_STATIC_OFFSET]] = the slot array's start; slot[0]'s
-// anchor is CHAIN_ARRAY_OFFSET past it. The static holds an array
-// descriptor {u64 data, u32 count = 24, ...} (a sibling per-slot array's
-// descriptor follows at +0x18). Found 2026-11-30 by pointer search from the
-// scanned slot array; replaces module+0x2cbcde0 -> +0x1d84, whose offset
-// to the slots changed between game launches (read 0xff34, not 0x1d84).
-constexpr uint64_t CHAIN_STATIC_OFFSET = 0x2cc36b0;
+// The slot array is a block owned by the registry object SLOTS_REGISTRY_NAME,
+// an array descriptor {u64 data, u32 count = 24, ...}; slot[0]'s anchor is
+// CHAIN_ARRAY_OFFSET past data. Looked up by name because the module statics
+// that point at it move between launches: module+0x2cbcde0 -> +0x1d84 broke,
+// then module+0x2cc36b0 (found 2026-11-30) no longer resolved on 2026-12-01,
+// when the descriptor was at module+0x2cce630 instead. Verified by name live
+// 2026-12-01 in a 5-car race.
+constexpr const char* SLOTS_REGISTRY_NAME = "gameplay_rule_data";
 constexpr uint64_t CHAIN_ARRAY_OFFSET = 0x44;
 
 // Offsets below are relative to a slot's total_time_ms address.
@@ -93,6 +94,16 @@ constexpr uint64_t ENVIRONMENT_SYS_IDX_OFF = 0x18fbd08;  // module_base + this -
 // results, back to 0 on leaving.
 constexpr uint64_t TOURNAMENT_MODE_FLAG_OFF = 0x185648c;
 
+// module_base + this -> byte, 1 from the green light on. The static behind
+// the engine's own bgIsRaceStarted() (engine interface slot +0xda8 ->
+// 0x1402ca160: `movzx eax, byte [0x141854f66]`); the race-start call
+// (slot +0xd98) sets it as it releases the cars, the race reset (+0xda0)
+// clears it before they're put on the grid. Verified live 2026-12-01, local
+// and online: 0 while cars sit at a staging spot, are placed on the grid
+// and count down, and while spectating an online race whose lap timers
+// run; 1 at "GO", the same moment this client's lap timers start.
+constexpr uint64_t RACE_STARTED_FLAG_OFF = 0x1854f66;
+
 // Driving-assist difficulty settings. Resolved through the hash registry by
 // a name that is literally the persisted save file's own path
 // ("save/assists.aids") -- this is the live object that file gets loaded
@@ -129,11 +140,31 @@ constexpr uint64_t RECORD_ASSISTS_OFF = 0xf8;
 // Live car state on the same sim objects, for the race replay (read ~1/s
 // while racing). Verified live 2026-11-28/29 (Proton/Steam, solo and with
 // 13 AI) against real shift points and an e-brake slide.
-constexpr uint64_t SIM_POSITION_OFF = 0x7d0;  // 3 x float32 x, y, z metres (y up, left-handed)
+constexpr uint64_t SIM_POSITION_OFF = 0x7d0;  // 3 x float32 x, y, z meters (y up, left-handed)
 constexpr uint64_t SIM_VELOCITY_OFF = 0x7e0;  // 3 x float32 m/s; speed = length * 3.6 km/h
 constexpr uint64_t SIM_GEAR_OFF = 0xe44;      // int32: 0 neutral, -1 reverse
 constexpr uint64_t SIM_WHEEL_SLIP_OFF = 0x9e4;  // float32 per wheel at + w*SIM_WHEEL_STRIDE, w 0-1 front, 2-3 rear
 constexpr uint64_t SIM_WHEEL_STRIDE = 0x10;
+
+// Car health and per-sector damage, for the race replay. The registry object
+// DAMAGE_REGISTRY_NAME is a block descriptor {u64 data, int32 count = 24};
+// car N (= result slot N = sim N, verified with 5 AI 2026-12-01) is at
+// data + N * DAMAGE_CAR_STRIDE. From the game's damage.cpp (machine_code_damage,
+// the "pCarData->maxHitPoints" assert) and checked live against the HUD.
+// Unused seats read 100/100 with 0 sectors. Like the slots' registry object,
+// this can sit below MIN_HEAP_PTR, so validate by content.
+constexpr const char* DAMAGE_REGISTRY_NAME = "damage_tracker";
+constexpr uint64_t DAMAGE_CAR_STRIDE = 0x40;
+constexpr uint64_t DAMAGE_MAX_HP_OFF = 0x04;    // int32 max hit points (vehicle-dependent, e.g. 1970-5274)
+constexpr uint64_t DAMAGE_SECTORS_OFF = 0x20;   // block {u64 data, int32 count = 11}
+constexpr uint64_t DAMAGE_HP_OFF = 0x38;        // float32 hit points left; health = hp / max
+// Sector element: int32 id, float32 weight, int32 status, float32 damage, float32 damage / weight. The last is
+// the one shown: 0 intact, 1 destroyed (status flips 3 -> 4 there, seen across 55 sectors 2026-12-01), and it
+// keeps adding up past 1. Ids 0-6 per the game's damage_sector_* names:
+// front_left, front_right, rear_left, rear_right, side_left, side_right, engine; 7-10 unnamed.
+constexpr uint64_t DAMAGE_SECTOR_STRIDE = 0x14;
+constexpr uint64_t DAMAGE_SECTOR_NORM_OFF = 0x10;
+constexpr int DAMAGE_MAX_SECTORS = 16;
 
 // Local player's current vehicle weight (kg), a plain float32. Resolved
 // through the hash registry to a "career-carstats-temp" object -- the same

@@ -203,7 +203,7 @@ void TestEngineTier() {
     Check(EngineTier("c_class(gt-r)") == "street", "EngineTier: native engine with a non-numeric suffix");
     Check(EngineTier("c_class") == "street", "EngineTier: bare native engine");
     Check(EngineTier("a_class(455)") == "race", "EngineTier: native a-class engine is race");
-    Check(!EngineTier("bigrig"), "EngineTier: special engine unrecognised");
+    Check(!EngineTier("bigrig"), "EngineTier: special engine unrecognized");
     Check(!EngineTier("engine_block_x"), "EngineTier: unknown class letter");
     Check(!EngineTier("c_classic"), "EngineTier: not a class name");
 }
@@ -252,7 +252,7 @@ void TestPartsFromPartPaths() {
           "PartsFromPartPaths: shared armor parts count");
 
     auto special = PartsFromPartPaths({"data/vehicle/bigrig/part/engine/bigrig/bigrig.veen"}, "bigrig", nullptr);
-    Check(special.engine == "bigrig", "PartsFromPartPaths: unrecognised engine kept as its raw stem");
+    Check(special.engine == "bigrig", "PartsFromPartPaths: unrecognized engine kept as its raw stem");
     Check(PartsFromPartPaths({}, "bigrig", nullptr).empty(), "PartsFromPartPaths: no paths, empty parts");
 }
 
@@ -472,20 +472,20 @@ ReplayCar Car(int slot, int lapCounter, int timer, int last, float x = 0) {
 void TestReplayRecorder() {
     ReplayRecorder rec;
     // grid: timers at zero, not moving -- nothing recorded
-    rec.Observe({Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
-    rec.Observe({Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    rec.Observe(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    rec.Observe(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
     PlayerResult a, b, q;
     a.position = 2, a.slot_index = 0, b.position = 1, b.slot_index = 1, q.position = 3;  // q: no slot (unrecorded)
     Check(!rec.Take({a, b}).has_value(), "ReplayRecorder: nothing before the green light");
 
     // race: polls every 500 ms; slot 1 crosses the line at 60.2 s (counter up, new last lap)
-    rec.Observe({Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    rec.Observe(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
     for (int ms = 300; ms <= 64300; ms += 500) {
         bool crossed = ms >= 60200 + 300;
-        rec.Observe({Car(0, 1, ms, 0, ms / 1000.0f), Car(1, crossed ? 2 : 1, crossed ? ms - 60200 : ms, crossed ? 60200 : 0)});
+        rec.Observe(true, {Car(0, 1, ms, 0, ms / 1000.0f), Car(1, crossed ? 2 : 1, crossed ? ms - 60200 : ms, crossed ? 60200 : 0)});
     }
     // finish freeze: the clock stops, no more samples
-    for (int i = 0; i < 4; ++i) rec.Observe({Car(0, 1, 64300, 0), Car(1, 2, 4100, 60200)});
+    for (int i = 0; i < 4; ++i) rec.Observe(true, {Car(0, 1, 64300, 0), Car(1, 2, 4100, 60200)});
     auto j = rec.Take({a, b, q});
     Check(j.has_value(), "ReplayRecorder: a recorded race comes back");
     if (j) {
@@ -497,7 +497,7 @@ void TestReplayRecorder() {
         Check(racers[0]["laps_ms"] == std::vector<int>{60200} && racers[1]["laps_ms"].empty(),
               "ReplayRecorder: racers in finishing order with their own lap crossings");
         Check(racers[1]["x"][10] == 103 && racers[1]["kmh"][0] == 100 && racers[1]["pos"][0] == 1,
-              "ReplayRecorder: decimetres, rounded km/h, live position");
+              "ReplayRecorder: decimeters, rounded km/h, live position");
         Check(racers[1]["slip"][0] == nlohmann::json::array({1, 50, 120, 0}), "ReplayRecorder: slip as whole percent, unsigned");
         Check(racers[2]["x"].size() == 65 && racers[2]["x"][0].is_null(), "ReplayRecorder: an unrecorded racer is all nulls");
     }
@@ -505,18 +505,47 @@ void TestReplayRecorder() {
 
     // first-race start with a leftover seat: slot 5's stale 95 s timer never moves, so it neither blocks the
     // start nor sets the clock
-    rec.Observe({Car(0, 1, 0, 0), Car(5, 3, 95000, 0)});
-    for (int ms = 500; ms <= 3000; ms += 500) rec.Observe({Car(0, 1, ms, 0), Car(5, 3, 95000, 0)});
+    rec.Observe(true, {Car(0, 1, 0, 0), Car(5, 3, 95000, 0)});
+    for (int ms = 500; ms <= 3000; ms += 500) rec.Observe(true, {Car(0, 1, ms, 0), Car(5, 3, 95000, 0)});
     j = rec.Take({a});
     Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 2500, "ReplayRecorder: a stale seat doesn't block or skew recording");
 
     // restart: a new green light behind the recorded clock starts over
-    rec.Observe({Car(0, 1, 0, 0)});
-    for (int ms = 500; ms <= 20000; ms += 500) rec.Observe({Car(0, 1, ms, 0)});
-    rec.Observe({Car(0, 1, 0, 0)});
-    for (int ms = 500; ms <= 3000; ms += 500) rec.Observe({Car(0, 1, ms, 0)});
+    rec.Observe(true, {Car(0, 1, 0, 0)});
+    for (int ms = 500; ms <= 20000; ms += 500) rec.Observe(true, {Car(0, 1, ms, 0)});
+    rec.Observe(true, {Car(0, 1, 0, 0)});
+    for (int ms = 500; ms <= 3000; ms += 500) rec.Observe(true, {Car(0, 1, ms, 0)});
     j = rec.Take({a});
     Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 2500, "ReplayRecorder: a restart starts a new recording");
+
+    // online: lap timers run from zero while the game hasn't started this client's race (cars at a staging
+    // spot), then the cars are put on the grid and the race starts -- only the started race is recorded
+    rec.Observe(false, {Car(0, 1, 0, 0, -2000)});
+    for (int ms = 500; ms <= 3000; ms += 500) rec.Observe(false, {Car(0, 1, ms, 0, -2000)});
+    Check(!rec.Recording(), "ReplayRecorder: timers moving before the race starts don't start a recording");
+    rec.Observe(false, {Car(0, 1, 0, 0, 7)});   // reset: on the grid, counting down
+    rec.Observe(true, {Car(0, 1, 0, 0, 7)});    // green light
+    for (int ms = 500; ms <= 3000; ms += 500) rec.Observe(true, {Car(0, 1, ms, 0, 7 + ms / 100.0f)});
+    j = rec.Take({a});
+    Check(j && (*j)["t_ms"].front() == 500 && (*j)["racers"][0]["x"][0] == 120,
+          "ReplayRecorder: recording starts at the green light, on the grid");
+
+    // damage (format 2): health and per-sector damage as whole percent; a car without damage data gets nulls
+    auto hurt = [](int ms) {
+        ReplayCar c = Car(0, 1, ms, 0);
+        c.has_damage = true, c.health = 0.682f, c.sectors = {0.787f, 1.286f, 0, 0.0046f};
+        return c;
+    };
+    rec.Observe(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    for (int ms = 500; ms <= 2000; ms += 500) rec.Observe(true, {hurt(ms), Car(1, 1, ms, 0)});
+    j = rec.Take({a, b});   // racers[0] is slot 1 (b), racers[1] is slot 0 (a)
+    Check(j && (*j)["version"] == 2, "ReplayRecorder: damage bumps the format to 2");
+    if (j) {
+        auto& r = (*j)["racers"];
+        Check(r[1]["hp"][0] == 69 && r[1]["dmg"][0] == nlohmann::json::array({79, 129, 0, 0}),
+              "ReplayRecorder: health (rounded up like the HUD) and sector damage in whole percent");
+        Check(r[0]["hp"][0].is_null() && r[0]["dmg"][0].is_null(), "ReplayRecorder: no damage data is null");
+    }
 }
 
 void TestReplayEncode() {

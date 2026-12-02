@@ -25,9 +25,12 @@ bool IsPlausibleClassRating(std::optional<int32_t> rating) {
 }  // namespace
 
 std::optional<std::vector<uintptr_t>> FastFindSlots(uintptr_t moduleBase) {
-    auto descriptor = ReadU64(moduleBase + CHAIN_STATIC_OFFSET);
-    auto arrayStart = descriptor && *descriptor >= MIN_HEAP_PTR ? ReadU64(*descriptor) : std::nullopt;
-    if (!arrayStart || *arrayStart < MIN_HEAP_PTR) {
+    auto tableBase = GetTableBase(moduleBase);
+    auto descriptor = tableBase ? HashRegistryLookup(*tableBase, SLOTS_REGISTRY_NAME) : std::nullopt;
+    // Only reject null-ish values: the registry object can sit below MIN_HEAP_PTR (0x030bd300 seen live), and
+    // the sentinel check below is what proves this is the slot array.
+    auto arrayStart = descriptor && *descriptor >= 0x10000 ? ReadU64(*descriptor) : std::nullopt;
+    if (!arrayStart || *arrayStart < 0x10000) {
         return std::nullopt;
     }
     uintptr_t slot0 = static_cast<uintptr_t>(*arrayStart) + CHAIN_ARRAY_OFFSET;
@@ -339,12 +342,13 @@ ScrapeResult ScrapePlayers(uintptr_t moduleBase, std::optional<uintptr_t> tableB
         addrs = *cachedAddrs;
     } else {
         auto slots = FastFindSlots(moduleBase);
+        static int lastResolved = -1;  // log changes only: this runs every poll until a race validates
+        if (static_cast<int>(slots.has_value()) != lastResolved) {
+            lastResolved = slots.has_value();
+            DebugLog(slots ? L"slots: registry lookup (gameplay_rule_data) resolved"
+                           : L"slots: registry lookup (gameplay_rule_data) didn't resolve -- falling back to the slow memory scan");
+        }
         if (!slots) {
-            static bool warned = false;  // once per session: this repeats every poll until a race validates
-            if (!warned) {
-                warned = true;
-                DebugLog(L"slots: pointer chain (CHAIN_STATIC_OFFSET) didn't resolve -- falling back to the slow memory scan");
-            }
             auto hits = ClusterSentinelHits(ScanForSentinels(EnumerateWritableRegions()));
             if (hits.empty()) {
                 outStillRacing = 0;
