@@ -32,6 +32,7 @@ private:
     struct SlotState {
         std::optional<int> seen;
         std::vector<int> splits;
+        std::vector<int> totals;  // total_time_ms when each split was seen
         int ctr = 0;
     };
     std::map<int, SlotState> slots_;

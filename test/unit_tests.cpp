@@ -17,6 +17,7 @@
 #include "miniz.h"
 #include "replay/ReplayEncode.h"
 #include "replay/ReplayRecorder.h"
+#include "race/LapSplits.h"
 #include "strings/Utf8.h"
 #include "tuning/AssemblyTuning.h"
 #include "tuning/CarParts.h"
@@ -537,6 +538,54 @@ void TestReplayEncode() {
     }
 }
 
+// Feeds one slot's poll ticks: {lap counter, last lap, total time}.
+wreckfest_telemetry::PlayerResult Tick(int ctr, int lastLap, int total, bool dnf = false) {
+    wreckfest_telemetry::PlayerResult p;
+    p.slot_index = 0;
+    p.laps_completed = ctr;
+    p.last_lap_ms = lastLap;
+    p.total_time_ms = total;
+    p.best_lap_ms = lastLap;
+    if (dnf) p.status_flags = wreckfest_telemetry::offsets::STATUS_DNF_BIT;
+    return p;
+}
+
+void TestQuitPartialLapIsNotBestLap() {
+    using wreckfest_telemetry::LapSplitTracker;
+    {
+        // Two real laps, then quits 38s into lap 3: the engine writes the
+        // partial lap as last/best lap and freezes the clock.
+        LapSplitTracker t;
+        t.Accumulate({Tick(2, 90000, 95000)});
+        t.Accumulate({Tick(3, 91000, 185000)});
+        t.Accumulate({Tick(3, 91000, 200000)});
+        t.Accumulate({Tick(4, 38000, 219000)});
+        std::vector<wreckfest_telemetry::PlayerResult> ps{Tick(4, 38000, 219000, true)};
+        ps[0].best_lap_ms = 38000;
+        t.Resolve(ps);
+        Check(ps[0].best_lap_ms == 90000, "QuitPartialLap: best lap ignores the quit lap");
+    }
+    {
+        // Quit during lap 1: no real lap at all.
+        LapSplitTracker t;
+        t.Accumulate({Tick(2, 30000, 30000)});
+        std::vector<wreckfest_telemetry::PlayerResult> ps{Tick(2, 30000, 30000, true)};
+        t.Resolve(ps);
+        Check(ps[0].best_lap_ms == 0, "QuitPartialLap: quit on lap 1 has no best lap");
+    }
+    {
+        // Timed-out DNF (still driving when the race ended) keeps its laps.
+        LapSplitTracker t;
+        t.Accumulate({Tick(2, 90000, 95000)});
+        t.Accumulate({Tick(3, 85000, 180000)});
+        std::vector<wreckfest_telemetry::PlayerResult> ps{Tick(3, 85000, 230000, true)};
+        ps[0].best_lap_ms = 85000;
+        t.Resolve(ps);
+        Check(ps[0].best_lap_ms == 85000, "QuitPartialLap: timed-out DNF keeps its best lap");
+        Check(ps[0].lap_times_ms == std::vector<int>({90000, 85000}), "QuitPartialLap: timed-out DNF keeps splits");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -559,6 +608,7 @@ int main() {
     TestRaceRoster();
     TestReplayRecorder();
     TestReplayEncode();
+    TestQuitPartialLapIsNotBestLap();
 
     if (g_failures == 0) {
         std::printf("all tests passed\n");

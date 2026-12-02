@@ -19,6 +19,7 @@ void LapSplitTracker::Accumulate(const std::vector<PlayerResult>& players) {
         if (p.laps_completed < st.ctr) {  // counter went backwards -> new race
             st.seen.reset();
             st.splits.clear();
+            st.totals.clear();
             firstSight = true;
         }
         st.ctr = p.laps_completed;
@@ -33,12 +34,14 @@ void LapSplitTracker::Accumulate(const std::vector<PlayerResult>& players) {
             int lapsDone = std::max(0, p.laps_completed - 1);
             if (lapsDone == 1 && v != 0 && v >= MIN_LAP_MS && v <= MAX_LAP_MS) {
                 st.splits.push_back(v);
+                st.totals.push_back(p.total_time_ms);
             }
             st.seen = v;
             continue;
         }
         if (v != 0 && v >= MIN_LAP_MS && v <= MAX_LAP_MS && (!st.seen || v != *st.seen)) {
             st.splits.push_back(v);
+            st.totals.push_back(p.total_time_ms);
             st.seen = v;
         }
     }
@@ -51,6 +54,18 @@ void LapSplitTracker::Resolve(std::vector<PlayerResult>& players) {
         if (it == slots_.end()) continue;
 
         std::vector<int> splits = it->second.splits;
+
+        // Quitting mid-lap writes the unfinished lap as a "completed" one
+        // (into OFF_LAST_LAP and OFF_BEST_LAP) and freezes the clock in the
+        // same instant. A real lap is followed by more driving, so for a DNF
+        // drop trailing splits seen once the clock already read its final
+        // value, and take best lap from what's left instead of the engine.
+        if (p.dnf()) {
+            const auto& totals = it->second.totals;
+            while (!splits.empty() && totals[splits.size() - 1] >= p.total_time_ms) splits.pop_back();
+            p.best_lap_ms = splits.empty() ? 0 : *std::min_element(splits.begin(), splits.end());
+        }
+
         int expected = std::max(0, p.laps_completed - 1);
         if (splits.empty() || expected == 0) continue;
 

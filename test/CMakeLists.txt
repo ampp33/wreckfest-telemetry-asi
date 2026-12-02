@@ -23,6 +23,7 @@ set(PURE_LOGIC_SOURCES
     ${CMAKE_SOURCE_DIR}/src/race/GameMode.cpp
     ${CMAKE_SOURCE_DIR}/src/replay/ReplayRecorder.cpp
     ${CMAKE_SOURCE_DIR}/src/replay/ReplayEncode.cpp
+    ${CMAKE_SOURCE_DIR}/src/race/LapSplits.cpp
     ${DEPS_DIR}/lz4.c
     ${DEPS_DIR}/miniz.c
 )
