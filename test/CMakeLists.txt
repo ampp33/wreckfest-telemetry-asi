@@ -21,6 +21,7 @@ set(PURE_LOGIC_SOURCES
     ${CMAKE_SOURCE_DIR}/src/race/RaceEmitGate.cpp
     ${CMAKE_SOURCE_DIR}/src/race/RaceRoster.cpp
     ${CMAKE_SOURCE_DIR}/src/race/GameMode.cpp
+    ${CMAKE_SOURCE_DIR}/src/race/LapSplits.cpp
     ${DEPS_DIR}/lz4.c
 )
 
