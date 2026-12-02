@@ -25,6 +25,9 @@
 #include "race/RaceEmitGate.h"
 #include "race/RaceFinality.h"
 #include "race/RaceRoster.h"
+#include "replay/ReplayEncode.h"
+#include "replay/ReplayReader.h"
+#include "replay/ReplayRecorder.h"
 #include "strings/AssistSettings.h"
 #include "strings/HashRegistry.h"
 #include "strings/ServerName.h"
@@ -100,6 +103,7 @@ struct WorkerLoopState {
     std::optional<std::string> confirmedLocalName;
     LapSplitTracker lapSplits;
     RaceRoster roster;
+    ReplayRecorder replay;
     int flushBackoffIdx = 0;
     std::chrono::steady_clock::time_point nextFlushAt;
     int queuePending = 0;
@@ -140,8 +144,11 @@ void EmitRace(const RaceResult& race, const std::wstring& logPath, const ApiConf
               WidenAscii(tuningFields))
                  .c_str());
     // ensure_ascii: player names can be UTF-8, which the wide log stream
-    // can fail to convert (and then stop writing altogether).
-    DebugLog((L"API payload (full): " + WidenAscii(payload->dump(-1, ' ', true))).c_str());
+    // can fail to convert (and then stop writing altogether). The replay
+    // (tens of KB of base64) is logged by size only.
+    auto forLog = *payload;
+    if (forLog.contains("replay")) forLog["replay"] = std::to_string(race.replay_base64.size()) + " base64 chars";
+    DebugLog((L"API payload (full): " + WidenAscii(forLog.dump(-1, ' ', true))).c_str());
     if (!ApiConfigComplete(apiConfig)) {
         // Config incomplete (api-key.txt missing and/or remote
         // config.default.json unreachable this run) -- queue rather than
@@ -198,6 +205,14 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
 
     // A racer's car info is read as they join the race: if they quit, it's
     // wiped long before results settle (see RaceRoster).
+    // scrape.slotAddrs, not the cache: the scraper only caches slots once someone's results validate (a
+    // lap done), too late to see the green light in a session's first race.
+    bool wasRecording = state.replay.Recording();
+    state.replay.Observe(ReadReplayCars(ctx.base, tableBase.value_or(0), scrape.slotAddrs));
+    if (state.replay.Recording() != wasRecording) {
+        DebugLog(state.replay.Recording() ? L"replay: race start seen, recording" : L"replay: recording dropped");
+    }
+
     if (state.roster.Observe(scrape.present) && tableBase) {
         auto present = scrape.present;
         ResolveCarNames(ctx.base, *tableBase, present);
@@ -235,6 +250,7 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
             DebugLog((L"race skipped: " + WidenAscii(*skipReason)).c_str());
             state.emitGate.MarkEmitted(fingerprint);
             state.roster.Clear();
+            state.replay.Clear();
         } else if (decision == RaceEmitGate::Decision::kEmit) {
             if (tableBase) {
                 ResolveCarNames(ctx.base, *tableBase, players);
@@ -315,6 +331,17 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
                              .c_str());
                 p.position = static_cast<int>(race.players.size()) + 1;
                 race.players.push_back(std::move(p));
+            }
+
+            // race.players is final here (QUITs appended), so the replay's racers line up with results_roster
+            if (auto replay = state.replay.Take(race.players)) {
+                auto gz = Gzip(replay->dump());
+                if (gz) race.replay_base64 = Base64(*gz);
+                DebugLog((L"replay: " + std::to_wstring((*replay)["t_ms"].size()) + L" samples, " +
+                          (gz ? std::to_wstring(gz->size()) + L" bytes gzipped" : std::wstring(L"gzip FAILED -- not sent")))
+                             .c_str());
+            } else {
+                DebugLog(L"replay: none recorded for this race");
             }
 
             bool identityTrusted = true;

@@ -14,6 +14,9 @@
 #include "race/GameMode.h"
 #include "race/RaceEmitGate.h"
 #include "race/RaceRoster.h"
+#include "miniz.h"
+#include "replay/ReplayEncode.h"
+#include "replay/ReplayRecorder.h"
 #include "strings/Utf8.h"
 #include "tuning/AssemblyTuning.h"
 #include "tuning/CarParts.h"
@@ -456,6 +459,84 @@ void TestRaceRoster() {
     Check(roster.Missing({}, {}).empty(), "RaceRoster: restart starts a new roster");
 }
 
+using namespace wreckfest_telemetry;  // the replay tests below
+
+ReplayCar Car(int slot, int lapCounter, int timer, int last, float x = 0) {
+    ReplayCar c;
+    c.slot = slot, c.lap_counter = lapCounter, c.lap_timer_ms = timer, c.last_lap_ms = last;
+    c.position = slot + 1, c.has_car = true, c.x = x, c.speed_kmh = 100.4f, c.gear = 3, c.slip = {0.01f, -0.5f, 1.2f, 0};
+    return c;
+}
+
+void TestReplayRecorder() {
+    ReplayRecorder rec;
+    // grid: timers at zero, not moving -- nothing recorded
+    rec.Observe({Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    rec.Observe({Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    PlayerResult a, b, q;
+    a.position = 2, a.slot_index = 0, b.position = 1, b.slot_index = 1, q.position = 3;  // q: no slot (unrecorded)
+    Check(!rec.Take({a, b}).has_value(), "ReplayRecorder: nothing before the green light");
+
+    // race: polls every 500 ms; slot 1 crosses the line at 60.2 s (counter up, new last lap)
+    rec.Observe({Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    for (int ms = 300; ms <= 64300; ms += 500) {
+        bool crossed = ms >= 60200 + 300;
+        rec.Observe({Car(0, 1, ms, 0, ms / 1000.0f), Car(1, crossed ? 2 : 1, crossed ? ms - 60200 : ms, crossed ? 60200 : 0)});
+    }
+    // finish freeze: the clock stops, no more samples
+    for (int i = 0; i < 4; ++i) rec.Observe({Car(0, 1, 64300, 0), Car(1, 2, 4100, 60200)});
+    auto j = rec.Take({a, b, q});
+    Check(j.has_value(), "ReplayRecorder: a recorded race comes back");
+    if (j) {
+        Check((*j)["version"] == kReplayFormatVersion, "ReplayRecorder: the format version is in the JSON");
+        auto& t = (*j)["t_ms"];
+        Check(t.size() == 65 && t[0] == 300 && t[64] == 64300, "ReplayRecorder: one sample a second of race clock, none while frozen");
+        auto& racers = (*j)["racers"];
+        Check(racers.size() == 3, "ReplayRecorder: one racer per roster entry");
+        Check(racers[0]["laps_ms"] == std::vector<int>{60200} && racers[1]["laps_ms"].empty(),
+              "ReplayRecorder: racers in finishing order with their own lap crossings");
+        Check(racers[1]["x"][10] == 103 && racers[1]["kmh"][0] == 100 && racers[1]["pos"][0] == 1,
+              "ReplayRecorder: decimetres, rounded km/h, live position");
+        Check(racers[1]["slip"][0] == nlohmann::json::array({1, 50, 120, 0}), "ReplayRecorder: slip as whole percent, unsigned");
+        Check(racers[2]["x"].size() == 65 && racers[2]["x"][0].is_null(), "ReplayRecorder: an unrecorded racer is all nulls");
+    }
+    Check(!rec.Take({a, b}).has_value(), "ReplayRecorder: Take clears the recording");
+
+    // first-race start with a leftover seat: slot 5's stale 95 s timer never moves, so it neither blocks the
+    // start nor sets the clock
+    rec.Observe({Car(0, 1, 0, 0), Car(5, 3, 95000, 0)});
+    for (int ms = 500; ms <= 3000; ms += 500) rec.Observe({Car(0, 1, ms, 0), Car(5, 3, 95000, 0)});
+    j = rec.Take({a});
+    Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 2500, "ReplayRecorder: a stale seat doesn't block or skew recording");
+
+    // restart: a new green light behind the recorded clock starts over
+    rec.Observe({Car(0, 1, 0, 0)});
+    for (int ms = 500; ms <= 20000; ms += 500) rec.Observe({Car(0, 1, ms, 0)});
+    rec.Observe({Car(0, 1, 0, 0)});
+    for (int ms = 500; ms <= 3000; ms += 500) rec.Observe({Car(0, 1, ms, 0)});
+    j = rec.Take({a});
+    Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 2500, "ReplayRecorder: a restart starts a new recording");
+}
+
+void TestReplayEncode() {
+    Check(Base64("") == "" && Base64("f") == "Zg==" && Base64("fo") == "Zm8=" && Base64("foobar") == "Zm9vYmFy",
+          "Base64: RFC 4648 test vectors");
+    std::string text;
+    for (int i = 0; i < 2000; ++i) text += "{\"x\":[" + std::to_string(i % 97) + "]}";
+    auto gz = Gzip(text);
+    Check(gz && gz->size() < text.size() / 4 && gz->substr(0, 3) == std::string("\x1f\x8b\x08", 3), "Gzip: compresses, gzip header");
+    if (gz) {
+        size_t outLen = 0;
+        void* raw = tinfl_decompress_mem_to_heap(gz->data() + 10, gz->size() - 18, &outLen, 0);
+        bool same = raw && std::string(static_cast<char*>(raw), outLen) == text;
+        mz_free(raw);
+        auto crc = static_cast<uint32_t>(mz_crc32(MZ_CRC32_INIT, reinterpret_cast<const unsigned char*>(text.data()), text.size()));
+        auto tail = reinterpret_cast<const unsigned char*>(gz->data() + gz->size() - 8);
+        uint32_t storedCrc = tail[0] | tail[1] << 8 | tail[2] << 16 | static_cast<uint32_t>(tail[3]) << 24;
+        Check(same && storedCrc == crc, "Gzip: round-trips, CRC32 trailer matches");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -476,6 +557,8 @@ int main() {
     TestRaceEmitGate();
     TestGameMode();
     TestRaceRoster();
+    TestReplayRecorder();
+    TestReplayEncode();
 
     if (g_failures == 0) {
         std::printf("all tests passed\n");

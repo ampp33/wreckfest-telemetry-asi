@@ -83,6 +83,10 @@ struct ScrapeResult {
     // Every occupied, named slot this tick, lap times valid or not, with
     // is_local from CLIENT -- unranked, no positions. Feeds RaceRoster.
     std::vector<PlayerResult> present;
+    // The slot addresses read this tick, trusted or not (unlike usedAddrs,
+    // also set before anyone's results validate) -- for the race replay,
+    // which must see the green light. Empty if no slots were found.
+    std::vector<uintptr_t> slotAddrs;
 };
 
 // The full per-poll pipeline: slot discovery (cached addresses, or the

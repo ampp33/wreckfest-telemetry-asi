@@ -5,8 +5,8 @@
 # directory / source file location.
 #
 # Needs network access on first configure. If that's ever a problem (an
-# offline build environment), download these three files by hand into
-# DEPS_DIR instead -- nothing else about the build depends on how they got
+# offline build environment), download these files by hand into
+# DEPS_DIR instead (miniz.c/miniz.h: from the miniz 3.0.2 release zip) -- nothing else about the build depends on how they got
 # there.
 
 set(DEPS_DIR ${CMAKE_BINARY_DIR}/_deps)
@@ -18,6 +18,17 @@ function(fetch_dependency url dest hash)
         file(DOWNLOAD "${url}" "${dest}" EXPECTED_HASH SHA256=${hash} SHOW_PROGRESS)
     endif()
 endfunction()
+
+# miniz (gzip for race replays) ships as a release zip; its single-file
+# miniz.c/miniz.h are extracted next to the others.
+fetch_dependency(
+    https://github.com/richgel999/miniz/releases/download/3.0.2/miniz-3.0.2.zip
+    ${DEPS_DIR}/miniz-3.0.2.zip
+    ada38db0b703a56d3dd6d57bf84a9c5d664921d870d8fea4db153979fb5332c5
+)
+if(NOT EXISTS "${DEPS_DIR}/miniz.c")
+    file(ARCHIVE_EXTRACT INPUT ${DEPS_DIR}/miniz-3.0.2.zip DESTINATION ${DEPS_DIR} PATTERNS miniz.c miniz.h)
+endif()
 
 fetch_dependency(
     https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp

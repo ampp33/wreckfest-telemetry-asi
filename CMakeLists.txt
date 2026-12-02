@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.18)  # file(ARCHIVE_EXTRACT), cmake/Dependencies.cmake
 
 project(wreckfest_telemetry_asi
     VERSION 0.1.0
@@ -59,7 +59,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
         src/io/LogTrim.cpp
         src/net/HttpClient.cpp
         src/net/SupabaseClient.cpp
+        src/replay/ReplayRecorder.cpp
+        src/replay/ReplayReader.cpp
+        src/replay/ReplayEncode.cpp
         ${DEPS_DIR}/lz4.c
+        ${DEPS_DIR}/miniz.c
     )
 
     target_include_directories(wreckfest_telemetry PRIVATE

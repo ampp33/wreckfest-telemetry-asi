@@ -1,0 +1,118 @@
+#include "replay/ReplayRecorder.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace wreckfest_telemetry {
+
+namespace {
+
+constexpr int kSampleMs = 1000;
+constexpr int kStartWindowMs = 10000;   // timers must start moving below this to count as a race start
+constexpr int kRestartJumpMs = 5000;    // the clock going back this far = a new race
+constexpr size_t kMaxSamples = 2 * 60 * 60;  // two hours, a safety cap
+
+}  // namespace
+
+void ReplayRecorder::Clear() {
+    recording_ = false;
+    lastClock_ = -1;
+    running_.clear();
+    laps_.clear();
+    times_.clear();
+    samples_.clear();
+}
+
+void ReplayRecorder::Observe(const std::vector<ReplayCar>& cars) {
+    // the green light: lap timers moving, all the moving ones still near zero (a seat left over from an
+    // earlier race can keep a stale timer, but it doesn't move)
+    bool moving = false, nearZero = true;
+    int maxTimer = 0;
+    std::set<int> movedNow;
+    for (const auto& c : cars) {
+        auto prev = prevTimer_.find(c.slot);
+        if (prev == prevTimer_.end() || c.lap_timer_ms <= prev->second) continue;
+        moving = true;
+        movedNow.insert(c.slot);
+        if (c.lap_timer_ms >= kStartWindowMs || c.lap_counter > 1) nearZero = false;
+        maxTimer = std::max(maxTimer, c.lap_timer_ms);
+    }
+    prevTimer_.clear();
+    for (const auto& c : cars) prevTimer_[c.slot] = c.lap_timer_ms;
+    bool starting = moving && nearZero;
+
+    // start, or start over when a race starts behind the recorded clock (restart, or the next race)
+    if (starting && (!recording_ || maxTimer < lastClock_ - kRestartJumpMs)) {
+        Clear();
+        recording_ = true;
+    }
+    if (!recording_) return;
+    running_.insert(movedNow.begin(), movedNow.end());
+
+    // line crossings: lap counter up AND a new last-lap time (the finish freeze bumps the counter alone)
+    for (const auto& c : cars) {
+        auto [it, added] = laps_.try_emplace(c.slot, Lap{c.lap_counter, c.last_lap_ms, 0, {}});
+        Lap& lap = it->second;
+        if (!added && c.lap_counter > lap.counter && c.last_lap_ms > 0 && c.last_lap_ms != lap.last_ms) {
+            lap.laps_ms.push_back(c.last_lap_ms);
+            lap.sum_ms += c.last_lap_ms;
+        }
+        if (c.lap_counter > lap.counter) lap.counter = c.lap_counter;
+        if (c.last_lap_ms > 0) lap.last_ms = c.last_lap_ms;
+    }
+
+    int clock = -1;
+    for (const auto& c : cars) {
+        if (running_.count(c.slot)) clock = std::max(clock, laps_[c.slot].sum_ms + c.lap_timer_ms);
+    }
+    if (clock <= lastClock_) return;  // frozen (race over) or a stale tick: nothing new
+    lastClock_ = clock;
+
+    if (samples_.size() >= kMaxSamples) return;
+    if (!times_.empty() && clock - times_.back() < kSampleMs - 50) return;  // a poll early by a few ms still counts
+    times_.push_back(clock);
+    auto& sample = samples_.emplace_back();
+    for (const auto& c : cars) sample[c.slot] = c;
+}
+
+std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResult>& players) {
+    if (times_.size() < 2) {
+        Clear();
+        return std::nullopt;
+    }
+    std::vector<const PlayerResult*> ordered;
+    for (const auto& p : players) ordered.push_back(&p);
+    std::stable_sort(ordered.begin(), ordered.end(),
+                     [](const PlayerResult* a, const PlayerResult* b) { return a->position < b->position; });
+
+    auto racers = nlohmann::json::array();
+    for (const auto* p : ordered) {
+        // every roster entry gets a racer, all nulls if unrecorded, so racers[i] stays roster entry i
+        nlohmann::json x = nlohmann::json::array(), y = x, z = x, kmh = x, gear = x, pos = x, slip = x;
+        for (const auto& sample : samples_) {
+            auto it = p->slot_index ? sample.find(*p->slot_index) : sample.end();
+            if (it == sample.end() || !it->second.has_car) {
+                for (auto* a : {&x, &y, &z, &kmh, &gear, &pos, &slip}) a->push_back(nullptr);
+                continue;
+            }
+            const ReplayCar& c = it->second;
+            x.push_back(std::lround(c.x * 10));  // decimetres
+            y.push_back(std::lround(c.y * 10));
+            z.push_back(std::lround(c.z * 10));
+            kmh.push_back(std::lround(c.speed_kmh));
+            gear.push_back(c.gear);
+            pos.push_back(c.position);
+            auto wheels = nlohmann::json::array();
+            for (float s : c.slip) wheels.push_back(std::min(999L, std::lround(std::fabs(s) * 100)));  // whole percent
+            slip.push_back(wheels);
+        }
+        auto lap = p->slot_index ? laps_.find(*p->slot_index) : laps_.end();
+        racers.push_back({{"x", x}, {"y", y}, {"z", z}, {"kmh", kmh}, {"gear", gear}, {"pos", pos}, {"slip", slip},
+                          {"laps_ms", lap != laps_.end() ? lap->second.laps_ms : std::vector<int>{}}});
+    }
+    nlohmann::json out = {{"version", kReplayFormatVersion}, {"t_ms", times_}, {"racers", racers}};
+    Clear();
+    return out;
+}
+
+}  // namespace wreckfest_telemetry

@@ -10,8 +10,14 @@ namespace wreckfest_telemetry::offsets {
 constexpr int SLOT_STRIDE = 272;
 constexpr int MAX_PLAYERS = 24;
 
-constexpr uint64_t CHAIN_STATIC_OFFSET = 0x2cbcde0;  // module_base + this -> race_manager_ptr
-constexpr uint64_t CHAIN_ARRAY_OFFSET = 0x1d84;      // race_manager_ptr + this -> slot[0]
+// [[module_base + CHAIN_STATIC_OFFSET]] = the slot array's start; slot[0]'s
+// anchor is CHAIN_ARRAY_OFFSET past it. The static holds an array
+// descriptor {u64 data, u32 count = 24, ...} (a sibling per-slot array's
+// descriptor follows at +0x18). Found 2026-11-30 by pointer search from the
+// scanned slot array; replaces module+0x2cbcde0 -> +0x1d84, whose offset
+// to the slots changed between game launches (read 0xff34, not 0x1d84).
+constexpr uint64_t CHAIN_STATIC_OFFSET = 0x2cc36b0;
+constexpr uint64_t CHAIN_ARRAY_OFFSET = 0x44;
 
 // Offsets below are relative to a slot's total_time_ms address.
 constexpr int OFF_TOTAL_TIME = 76;
@@ -119,6 +125,15 @@ constexpr int RACE_SIM_ARRAY_LEN = 24;
 constexpr uint64_t SIM_PLAYER_RECORD_OFF = 0xb38;
 constexpr uint64_t RECORD_ASSEMBLY_IDX_OFF = 0x78;
 constexpr uint64_t RECORD_ASSISTS_OFF = 0xf8;
+
+// Live car state on the same sim objects, for the race replay (read ~1/s
+// while racing). Verified live 2026-11-28/29 (Proton/Steam, solo and with
+// 13 AI) against real shift points and an e-brake slide.
+constexpr uint64_t SIM_POSITION_OFF = 0x7d0;  // 3 x float32 x, y, z metres (y up, left-handed)
+constexpr uint64_t SIM_VELOCITY_OFF = 0x7e0;  // 3 x float32 m/s; speed = length * 3.6 km/h
+constexpr uint64_t SIM_GEAR_OFF = 0xe44;      // int32: 0 neutral, -1 reverse
+constexpr uint64_t SIM_WHEEL_SLIP_OFF = 0x9e4;  // float32 per wheel at + w*SIM_WHEEL_STRIDE, w 0-1 front, 2-3 rear
+constexpr uint64_t SIM_WHEEL_STRIDE = 0x10;
 
 // Local player's current vehicle weight (kg), a plain float32. Resolved
 // through the hash registry to a "career-carstats-temp" object -- the same

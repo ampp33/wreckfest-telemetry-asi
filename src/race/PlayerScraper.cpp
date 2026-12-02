@@ -6,6 +6,7 @@
 #include <set>
 #include <tuple>
 
+#include "debug/DebugLog.h"
 #include "memory/ProcessMemory.h"
 #include "memory/SentinelScan.h"
 #include "strings/HashRegistry.h"
@@ -24,11 +25,12 @@ bool IsPlausibleClassRating(std::optional<int32_t> rating) {
 }  // namespace
 
 std::optional<std::vector<uintptr_t>> FastFindSlots(uintptr_t moduleBase) {
-    auto managerPtr = ReadU64(moduleBase + CHAIN_STATIC_OFFSET);
-    if (!managerPtr || *managerPtr == 0) {
+    auto descriptor = ReadU64(moduleBase + CHAIN_STATIC_OFFSET);
+    auto arrayStart = descriptor && *descriptor >= MIN_HEAP_PTR ? ReadU64(*descriptor) : std::nullopt;
+    if (!arrayStart || *arrayStart < MIN_HEAP_PTR) {
         return std::nullopt;
     }
-    uintptr_t slot0 = static_cast<uintptr_t>(*managerPtr) + CHAIN_ARRAY_OFFSET;
+    uintptr_t slot0 = static_cast<uintptr_t>(*arrayStart) + CHAIN_ARRAY_OFFSET;
 
     auto sentA = ReadI32(slot0 + OFF_SENTINEL_A);
     auto sentB = ReadI32(slot0 + OFF_SENTINEL_A + 4);
@@ -338,6 +340,11 @@ ScrapeResult ScrapePlayers(uintptr_t moduleBase, std::optional<uintptr_t> tableB
     } else {
         auto slots = FastFindSlots(moduleBase);
         if (!slots) {
+            static bool warned = false;  // once per session: this repeats every poll until a race validates
+            if (!warned) {
+                warned = true;
+                DebugLog(L"slots: pointer chain (CHAIN_STATIC_OFFSET) didn't resolve -- falling back to the slow memory scan");
+            }
             auto hits = ClusterSentinelHits(ScanForSentinels(EnumerateWritableRegions()));
             if (hits.empty()) {
                 outStillRacing = 0;
@@ -349,6 +356,7 @@ ScrapeResult ScrapePlayers(uintptr_t moduleBase, std::optional<uintptr_t> tableB
     }
 
     uintptr_t slot0 = *std::min_element(addrs.begin(), addrs.end());
+    result.slotAddrs = addrs;
     std::vector<std::pair<uintptr_t, PlayerResult>> pairs;
     std::set<std::string> seenNames;
     for (uintptr_t addr : addrs) {

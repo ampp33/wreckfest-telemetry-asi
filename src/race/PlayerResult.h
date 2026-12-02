@@ -73,6 +73,10 @@ struct RaceResult {
     // "race" / "team_race" / "elimination" -- see LoggedGameModeName in
     // GameMode.h. Only those modes are ever logged.
     std::string game_mode;
+    // The race replay (see replay/ReplayRecorder.h), gzipped then base64'd
+    // for the API's JSON body. Empty if the race wasn't recorded; never
+    // written to the race log.
+    std::string replay_base64;
 };
 
 inline char ClassFromRating(int rating) {

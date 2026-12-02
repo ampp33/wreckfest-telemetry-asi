@@ -137,6 +137,8 @@ std::optional<nlohmann::json> BuildApiPayload(const RaceResult& race) {
     // Needs the backend RPC's "game_mode" parameter deployed first.
     if (!race.game_mode.empty()) payload["game_mode"] = race.game_mode;
     payload["plugin_version"] = kPluginVersion;
+    // Needs the backend RPC's "replay" parameter deployed first.
+    if (!race.replay_base64.empty()) payload["replay"] = race.replay_base64;
 
     std::vector<const PlayerResult*> rosterPlayers;
     rosterPlayers.reserve(race.players.size());
