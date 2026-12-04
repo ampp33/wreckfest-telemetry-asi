@@ -8,7 +8,7 @@
 namespace wreckfest_telemetry {
 
 // Every occupied result slot's timing (from `slotAddrs`, the scraper's slot
-// addresses) joined with its car's live position/speed/gear/slip (from the
+// addresses; also the lap tracker's input, see LapReadings) joined with its car's live position/speed/gear/slip (from the
 // race's sim objects, matched by the NN of the car's assembly path) and its
 // health/sector damage (the damage_tracker block, indexed by slot). A slot
 // whose car isn't found keeps has_car = false, one without damage data

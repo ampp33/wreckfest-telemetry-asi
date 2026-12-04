@@ -6,7 +6,6 @@
 #include <utility>
 #include <vector>
 
-#include "race/LapSplits.h"
 #include "race/PlayerResult.h"
 
 namespace wreckfest_telemetry {
@@ -92,9 +91,9 @@ struct ScrapeResult {
 // The full per-poll pipeline: slot discovery (cached addresses, or the
 // static chain, or the sentinel-scan fallback), per-slot validation/read,
 // local-player marking, still-racing count (written to `outStillRacing`),
-// lap-split accumulation, and ranking.
+// and ranking. (Laps are tracked from every slot's raw read instead; see
+// LapSplitTracker.)
 ScrapeResult ScrapePlayers(uintptr_t moduleBase, std::optional<uintptr_t> tableBase,
-                           std::optional<std::vector<uintptr_t>> cachedAddrs, LapSplitTracker& lapSplits,
-                           int& outStillRacing);
+                           std::optional<std::vector<uintptr_t>> cachedAddrs, int& outStillRacing);
 
 }  // namespace wreckfest_telemetry

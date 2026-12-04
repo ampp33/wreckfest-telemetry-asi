@@ -332,8 +332,7 @@ std::vector<PlayerResult> RankPlayers(std::vector<PlayerResult> players) {
 }
 
 ScrapeResult ScrapePlayers(uintptr_t moduleBase, std::optional<uintptr_t> tableBase,
-                           std::optional<std::vector<uintptr_t>> cachedAddrs, LapSplitTracker& lapSplits,
-                           int& outStillRacing) {
+                           std::optional<std::vector<uintptr_t>> cachedAddrs, int& outStillRacing) {
     ScrapeResult result;
     bool usingCache = cachedAddrs.has_value();
     std::vector<uintptr_t> addrs;
@@ -392,7 +391,6 @@ ScrapeResult ScrapePlayers(uintptr_t moduleBase, std::optional<uintptr_t> tableB
     std::vector<PlayerResult> players;
     players.reserve(pairs.size());
     for (auto& [addr, p] : pairs) players.push_back(p);
-    lapSplits.Accumulate(players);
 
     if (pairs.empty()) {
         if (usingCache) {

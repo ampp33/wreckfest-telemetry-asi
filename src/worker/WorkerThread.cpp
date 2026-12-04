@@ -196,21 +196,22 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
     int stillRacing = 0;
     auto tableBase = GetTableBase(ctx.base);
 
-    ScrapeResult scrape = state.scanNeeded
-                              ? ScrapePlayers(ctx.base, tableBase, std::nullopt, state.lapSplits, stillRacing)
-                              : ScrapePlayers(ctx.base, tableBase, state.cachedAddrs, state.lapSplits, stillRacing);
+    ScrapeResult scrape = state.scanNeeded ? ScrapePlayers(ctx.base, tableBase, std::nullopt, stillRacing)
+                                           : ScrapePlayers(ctx.base, tableBase, state.cachedAddrs, stillRacing);
     state.scanNeeded = false;
     state.cachedAddrs = scrape.usedAddrs;
     if (!state.cachedAddrs) state.scanNeeded = true;
 
     // A racer's car info is read as they join the race: if they quit, it's
     // wiped long before results settle (see RaceRoster).
-    // scrape.slotAddrs, not the cache: the scraper only caches slots once someone's results validate (a
-    // lap done), too late to see the green light in a session's first race.
+    // Every occupied slot, read once: the lap tracker's input (all racers' laps, for the log and the replay) and the
+    // replay's samples. scrape.slotAddrs, not the cache: the scraper only caches slots once someone's results validate
+    // (a lap done), too late to see the green light in a session's first race.
+    auto cars = ReadReplayCars(ctx.base, tableBase.value_or(0), scrape.slotAddrs);
+    state.lapSplits.Observe(LapReadings(cars));
     bool wasRecording = state.replay.Recording();
     auto raceStarted = ReadI32(ctx.base + offsets::RACE_STARTED_FLAG_OFF);  // the flag is the low byte
-    state.replay.Observe(raceStarted && (*raceStarted & 0xff) != 0,
-                         ReadReplayCars(ctx.base, tableBase.value_or(0), scrape.slotAddrs));
+    state.replay.Observe(raceStarted && (*raceStarted & 0xff) != 0, cars, state.lapSplits);
     if (state.replay.Recording() != wasRecording) {
         DebugLog(state.replay.Recording() ? L"replay: race start seen, recording" : L"replay: recording dropped");
     }
@@ -336,7 +337,7 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
             }
 
             // race.players is final here (QUITs appended), so the replay's racers line up with results_roster
-            if (auto replay = state.replay.Take(race.players)) {
+            if (auto replay = state.replay.Take(race.players, state.lapSplits)) {
                 auto gz = Gzip(replay->dump());
                 if (gz) race.replay_base64 = Base64(*gz);
                 DebugLog((L"replay: " + std::to_wstring((*replay)["t_ms"].size()) + L" samples, " +

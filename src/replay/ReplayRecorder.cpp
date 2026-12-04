@@ -14,16 +14,22 @@ constexpr size_t kMaxSamples = 2 * 60 * 60;  // two hours, a safety cap
 
 }  // namespace
 
+std::vector<LapReading> LapReadings(const std::vector<ReplayCar>& cars) {
+    std::vector<LapReading> out;
+    out.reserve(cars.size());
+    for (const auto& c : cars) out.push_back({c.slot, c.lap_counter, c.last_lap_ms, c.total_time_ms});
+    return out;
+}
+
 void ReplayRecorder::Clear() {
     recording_ = false;
     lastClock_ = -1;
     running_.clear();
-    laps_.clear();
     times_.clear();
     samples_.clear();
 }
 
-void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& cars) {
+void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& cars, const LapSplitTracker& laps) {
     // the green light: lap timers moving, all the moving ones still near zero (a seat left over from an
     // earlier race can keep a stale timer, but it doesn't move)
     bool moving = false, nearZero = true;
@@ -49,21 +55,9 @@ void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& car
     if (!recording_ || !raceStarted) return;
     running_.insert(movedNow.begin(), movedNow.end());
 
-    // line crossings: lap counter up AND a new last-lap time (the finish freeze bumps the counter alone)
-    for (const auto& c : cars) {
-        auto [it, added] = laps_.try_emplace(c.slot, Lap{c.lap_counter, c.last_lap_ms, 0, {}});
-        Lap& lap = it->second;
-        if (!added && c.lap_counter > lap.counter && c.last_lap_ms > 0 && c.last_lap_ms != lap.last_ms) {
-            lap.laps_ms.push_back(c.last_lap_ms);
-            lap.sum_ms += c.last_lap_ms;
-        }
-        if (c.lap_counter > lap.counter) lap.counter = c.lap_counter;
-        if (c.last_lap_ms > 0) lap.last_ms = c.last_lap_ms;
-    }
-
     int clock = -1;
     for (const auto& c : cars) {
-        if (running_.count(c.slot)) clock = std::max(clock, laps_[c.slot].sum_ms + c.lap_timer_ms);
+        if (running_.count(c.slot)) clock = std::max(clock, laps.CompletedMs(c.slot) + c.lap_timer_ms);
     }
     if (clock <= lastClock_) return;  // frozen (race over) or a stale tick: nothing new
     lastClock_ = clock;
@@ -75,7 +69,7 @@ void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& car
     for (const auto& c : cars) sample[c.slot] = c;
 }
 
-std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResult>& players) {
+std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResult>& players, const LapSplitTracker& laps) {
     if (times_.size() < 2) {
         Clear();
         return std::nullopt;
@@ -116,10 +110,14 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
             for (float s : c.slip) wheels.push_back(std::min(999L, std::lround(std::fabs(s) * 100)));  // whole percent
             slip.push_back(wheels);
         }
-        auto lap = p->slot_index ? laps_.find(*p->slot_index) : laps_.end();
+        // lap times: the resolved ones (cross-checked, final lap included) when Resolve could vouch for them, else
+        // the laps seen (the final lap never shows as one; see LapSplitTracker::Resolve)
+        const std::vector<int> none;
+        const std::vector<int>& lapsMs = !p->lap_times_ms.empty() ? p->lap_times_ms
+                                         : p->slot_index          ? laps.Splits(*p->slot_index)
+                                                                  : none;
         racers.push_back({{"x", x}, {"y", y}, {"z", z}, {"kmh", kmh}, {"gear", gear}, {"pos", pos}, {"slip", slip},
-                          {"hp", hp}, {"dmg", dmg},
-                          {"laps_ms", lap != laps_.end() ? lap->second.laps_ms : std::vector<int>{}}});
+                          {"hp", hp}, {"dmg", dmg}, {"laps_ms", lapsMs}});
     }
     nlohmann::json out = {{"version", kReplayFormatVersion}, {"t_ms", times_}, {"racers", racers}};
     Clear();

@@ -9,42 +9,50 @@ namespace wreckfest_telemetry {
 
 using namespace offsets;
 
-void LapSplitTracker::Accumulate(const std::vector<PlayerResult>& players) {
-    for (const auto& p : players) {
-        if (!p.slot_index) continue;
-        int slotIndex = *p.slot_index;
-
-        bool firstSight = slots_.find(slotIndex) == slots_.end();
-        SlotState& st = slots_[slotIndex];
-        if (p.laps_completed < st.ctr) {  // counter went backwards -> new race
-            st.seen.reset();
-            st.splits.clear();
-            st.totals.clear();
+void LapSplitTracker::Observe(const std::vector<LapReading>& slots) {
+    for (const auto& r : slots) {
+        bool firstSight = slots_.find(r.slot) == slots_.end();
+        SlotState& st = slots_[r.slot];
+        if (r.lap_counter < st.ctr) {  // counter went backwards -> new race
+            st = SlotState{};
             firstSight = true;
         }
-        st.ctr = p.laps_completed;
-        int v = p.last_lap_ms;
+        st.ctr = r.lap_counter;
+        int v = r.last_lap_ms;
+        auto record = [&] {
+            st.splits.push_back(v);
+            st.totals.push_back(r.total_time_ms);
+            st.sum_ms += v;
+        };
 
         if (firstSight) {
             // OFF_LAST_LAP already holds a value on first sight; whether it's
             // real or stale depends on laps completed so far: 0 -> stale
-            // (previous race's final lap), 1 -> real lap 1 (the normal case,
-            // since a racer isn't visible until their first valid lap),
-            // 2+ -> attached mid-race, earlier laps unrecoverable.
-            int lapsDone = std::max(0, p.laps_completed - 1);
-            if (lapsDone == 1 && v != 0 && v >= MIN_LAP_MS && v <= MAX_LAP_MS) {
-                st.splits.push_back(v);
-                st.totals.push_back(p.total_time_ms);
-            }
+            // (previous race's final lap; the normal case, as slots are read
+            // from the green light), 1 -> real lap 1 (first seen just after
+            // it), 2+ -> attached mid-race, earlier laps unrecoverable.
+            int lapsDone = std::max(0, r.lap_counter - 1);
+            if (lapsDone == 1 && v != 0 && v >= MIN_LAP_MS && v <= MAX_LAP_MS) record();
             st.seen = v;
             continue;
         }
+        // A lap is a new last-lap value. The finish bumps the counter alone, without one (see Resolve).
         if (v != 0 && v >= MIN_LAP_MS && v <= MAX_LAP_MS && (!st.seen || v != *st.seen)) {
-            st.splits.push_back(v);
-            st.totals.push_back(p.total_time_ms);
+            record();
             st.seen = v;
         }
     }
+}
+
+const std::vector<int>& LapSplitTracker::Splits(int slot) const {
+    static const std::vector<int> none;
+    auto it = slots_.find(slot);
+    return it == slots_.end() ? none : it->second.splits;
+}
+
+int LapSplitTracker::CompletedMs(int slot) const {
+    auto it = slots_.find(slot);
+    return it == slots_.end() ? 0 : it->second.sum_ms;
 }
 
 void LapSplitTracker::Resolve(std::vector<PlayerResult>& players) {

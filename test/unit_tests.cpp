@@ -471,22 +471,27 @@ ReplayCar Car(int slot, int lapCounter, int timer, int last, float x = 0) {
 
 void TestReplayRecorder() {
     ReplayRecorder rec;
+    LapSplitTracker laps;   // fed the same tick's cars first, as the worker loop does
+    auto obs = [&](bool started, const std::vector<ReplayCar>& cars) {
+        laps.Observe(LapReadings(cars));
+        rec.Observe(started, cars, laps);
+    };
     // grid: timers at zero, not moving -- nothing recorded
-    rec.Observe(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
-    rec.Observe(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    obs(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    obs(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
     PlayerResult a, b, q;
     a.position = 2, a.slot_index = 0, b.position = 1, b.slot_index = 1, q.position = 3;  // q: no slot (unrecorded)
-    Check(!rec.Take({a, b}).has_value(), "ReplayRecorder: nothing before the green light");
+    Check(!rec.Take({a, b}, laps).has_value(), "ReplayRecorder: nothing before the green light");
 
     // race: polls every 500 ms; slot 1 crosses the line at 60.2 s (counter up, new last lap)
-    rec.Observe(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    obs(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
     for (int ms = 300; ms <= 64300; ms += 500) {
         bool crossed = ms >= 60200 + 300;
-        rec.Observe(true, {Car(0, 1, ms, 0, ms / 1000.0f), Car(1, crossed ? 2 : 1, crossed ? ms - 60200 : ms, crossed ? 60200 : 0)});
+        obs(true, {Car(0, 1, ms, 0, ms / 1000.0f), Car(1, crossed ? 2 : 1, crossed ? ms - 60200 : ms, crossed ? 60200 : 0)});
     }
     // finish freeze: the clock stops, no more samples
-    for (int i = 0; i < 4; ++i) rec.Observe(true, {Car(0, 1, 64300, 0), Car(1, 2, 4100, 60200)});
-    auto j = rec.Take({a, b, q});
+    for (int i = 0; i < 4; ++i) obs(true, {Car(0, 1, 64300, 0), Car(1, 2, 4100, 60200)});
+    auto j = rec.Take({a, b, q}, laps);
     Check(j.has_value(), "ReplayRecorder: a recorded race comes back");
     if (j) {
         Check((*j)["version"] == kReplayFormatVersion, "ReplayRecorder: the format version is in the JSON");
@@ -495,38 +500,50 @@ void TestReplayRecorder() {
         auto& racers = (*j)["racers"];
         Check(racers.size() == 3, "ReplayRecorder: one racer per roster entry");
         Check(racers[0]["laps_ms"] == std::vector<int>{60200} && racers[1]["laps_ms"].empty(),
-              "ReplayRecorder: racers in finishing order with their own lap crossings");
+              "ReplayRecorder: racers in finishing order with their own laps");
         Check(racers[1]["x"][10] == 103 && racers[1]["kmh"][0] == 100 && racers[1]["pos"][0] == 1,
               "ReplayRecorder: decimeters, rounded km/h, live position");
         Check(racers[1]["slip"][0] == nlohmann::json::array({1, 50, 120, 0}), "ReplayRecorder: slip as whole percent, unsigned");
         Check(racers[2]["x"].size() == 65 && racers[2]["x"][0].is_null(), "ReplayRecorder: an unrecorded racer is all nulls");
     }
-    Check(!rec.Take({a, b}).has_value(), "ReplayRecorder: Take clears the recording");
+    Check(!rec.Take({a, b}, laps).has_value(), "ReplayRecorder: Take clears the recording");
+
+    // a finished race's final lap never shows as a crossing (the finish freeze), so a racer's resolved lap times,
+    // final lap included, win over the crossings recorded; without them the crossings stand
+    obs(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    for (int ms = 500; ms <= 3000; ms += 500) {   // slot 1 crosses at 2 s: one recorded crossing
+        obs(true, {Car(0, 1, ms, 0), Car(1, ms >= 2000 ? 2 : 1, ms, ms >= 2000 ? 60200 : 0)});
+    }
+    PlayerResult done = b;
+    done.lap_times_ms = {60200, 58900};
+    j = rec.Take({a, done}, laps);
+    Check(j && (*j)["racers"][0]["laps_ms"] == std::vector<int>{60200, 58900} && (*j)["racers"][1]["laps_ms"].empty(),
+          "ReplayRecorder: resolved lap times (with the final lap) replace the crossings");
 
     // first-race start with a leftover seat: slot 5's stale 95 s timer never moves, so it neither blocks the
     // start nor sets the clock
-    rec.Observe(true, {Car(0, 1, 0, 0), Car(5, 3, 95000, 0)});
-    for (int ms = 500; ms <= 3000; ms += 500) rec.Observe(true, {Car(0, 1, ms, 0), Car(5, 3, 95000, 0)});
-    j = rec.Take({a});
+    obs(true, {Car(0, 1, 0, 0), Car(5, 3, 95000, 0)});
+    for (int ms = 500; ms <= 3000; ms += 500) obs(true, {Car(0, 1, ms, 0), Car(5, 3, 95000, 0)});
+    j = rec.Take({a}, laps);
     Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 2500, "ReplayRecorder: a stale seat doesn't block or skew recording");
 
     // restart: a new green light behind the recorded clock starts over
-    rec.Observe(true, {Car(0, 1, 0, 0)});
-    for (int ms = 500; ms <= 20000; ms += 500) rec.Observe(true, {Car(0, 1, ms, 0)});
-    rec.Observe(true, {Car(0, 1, 0, 0)});
-    for (int ms = 500; ms <= 3000; ms += 500) rec.Observe(true, {Car(0, 1, ms, 0)});
-    j = rec.Take({a});
+    obs(true, {Car(0, 1, 0, 0)});
+    for (int ms = 500; ms <= 20000; ms += 500) obs(true, {Car(0, 1, ms, 0)});
+    obs(true, {Car(0, 1, 0, 0)});
+    for (int ms = 500; ms <= 3000; ms += 500) obs(true, {Car(0, 1, ms, 0)});
+    j = rec.Take({a}, laps);
     Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 2500, "ReplayRecorder: a restart starts a new recording");
 
     // online: lap timers run from zero while the game hasn't started this client's race (cars at a staging
     // spot), then the cars are put on the grid and the race starts -- only the started race is recorded
-    rec.Observe(false, {Car(0, 1, 0, 0, -2000)});
-    for (int ms = 500; ms <= 3000; ms += 500) rec.Observe(false, {Car(0, 1, ms, 0, -2000)});
+    obs(false, {Car(0, 1, 0, 0, -2000)});
+    for (int ms = 500; ms <= 3000; ms += 500) obs(false, {Car(0, 1, ms, 0, -2000)});
     Check(!rec.Recording(), "ReplayRecorder: timers moving before the race starts don't start a recording");
-    rec.Observe(false, {Car(0, 1, 0, 0, 7)});   // reset: on the grid, counting down
-    rec.Observe(true, {Car(0, 1, 0, 0, 7)});    // green light
-    for (int ms = 500; ms <= 3000; ms += 500) rec.Observe(true, {Car(0, 1, ms, 0, 7 + ms / 100.0f)});
-    j = rec.Take({a});
+    obs(false, {Car(0, 1, 0, 0, 7)});   // reset: on the grid, counting down
+    obs(true, {Car(0, 1, 0, 0, 7)});    // green light
+    for (int ms = 500; ms <= 3000; ms += 500) obs(true, {Car(0, 1, ms, 0, 7 + ms / 100.0f)});
+    j = rec.Take({a}, laps);
     Check(j && (*j)["t_ms"].front() == 500 && (*j)["racers"][0]["x"][0] == 120,
           "ReplayRecorder: recording starts at the green light, on the grid");
 
@@ -536,9 +553,9 @@ void TestReplayRecorder() {
         c.has_damage = true, c.health = 0.682f, c.sectors = {0.787f, 1.286f, 0, 0.0046f};
         return c;
     };
-    rec.Observe(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
-    for (int ms = 500; ms <= 2000; ms += 500) rec.Observe(true, {hurt(ms), Car(1, 1, ms, 0)});
-    j = rec.Take({a, b});   // racers[0] is slot 1 (b), racers[1] is slot 0 (a)
+    obs(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    for (int ms = 500; ms <= 2000; ms += 500) obs(true, {hurt(ms), Car(1, 1, ms, 0)});
+    j = rec.Take({a, b}, laps);   // racers[0] is slot 1 (b), racers[1] is slot 0 (a)
     Check(j && (*j)["version"] == 2, "ReplayRecorder: damage bumps the format to 2");
     if (j) {
         auto& r = (*j)["racers"];
@@ -567,7 +584,12 @@ void TestReplayEncode() {
     }
 }
 
-// Feeds one slot's poll ticks: {lap counter, last lap, total time}.
+// One slot's poll tick for the lap tracker: {lap counter, last lap, total time}.
+std::vector<wreckfest_telemetry::LapReading> Reading(int ctr, int lastLap, int total) {
+    return {{0, ctr, lastLap, total}};
+}
+
+// Slot 0's result as Resolve sees it.
 wreckfest_telemetry::PlayerResult Tick(int ctr, int lastLap, int total, bool dnf = false) {
     wreckfest_telemetry::PlayerResult p;
     p.slot_index = 0;
@@ -579,16 +601,33 @@ wreckfest_telemetry::PlayerResult Tick(int ctr, int lastLap, int total, bool dnf
     return p;
 }
 
+void TestLapTrackerFromTheGreenLight() {
+    using wreckfest_telemetry::LapSplitTracker;
+    // Slots are read from the green light, before any lap: the last-lap field still holds the previous race's final
+    // lap, which isn't one of this race's. The first real lap is the next new value; the finish bumps the counter
+    // without one.
+    LapSplitTracker t;
+    t.Observe(Reading(1, 71000, 0));        // green light: a stale last lap
+    t.Observe(Reading(1, 71000, 30000));
+    t.Observe(Reading(2, 66000, 66000));    // lap 1 done
+    t.Observe(Reading(3, 64000, 130000));   // lap 2 done
+    t.Observe(Reading(4, 64000, 195000));   // the finish: counter up, no new last lap
+    Check(t.Splits(0) == std::vector<int>({66000, 64000}), "LapTracker: the stale last lap and the finish bump aren't laps");
+    Check(t.CompletedMs(0) == 130000 && t.CompletedMs(7) == 0, "LapTracker: completed time is the laps' sum (0 if unseen)");
+    t.Observe(Reading(1, 64000, 0));        // next race on the same slot: counter back to 1
+    Check(t.Splits(0).empty() && t.CompletedMs(0) == 0, "LapTracker: a new race starts the slot over");
+}
+
 void TestQuitPartialLapIsNotBestLap() {
     using wreckfest_telemetry::LapSplitTracker;
     {
         // Two real laps, then quits 38s into lap 3: the engine writes the
         // partial lap as last/best lap and freezes the clock.
         LapSplitTracker t;
-        t.Accumulate({Tick(2, 90000, 95000)});
-        t.Accumulate({Tick(3, 91000, 185000)});
-        t.Accumulate({Tick(3, 91000, 200000)});
-        t.Accumulate({Tick(4, 38000, 219000)});
+        t.Observe(Reading(2, 90000, 95000));
+        t.Observe(Reading(3, 91000, 185000));
+        t.Observe(Reading(3, 91000, 200000));
+        t.Observe(Reading(4, 38000, 219000));
         std::vector<wreckfest_telemetry::PlayerResult> ps{Tick(4, 38000, 219000, true)};
         ps[0].best_lap_ms = 38000;
         t.Resolve(ps);
@@ -597,7 +636,7 @@ void TestQuitPartialLapIsNotBestLap() {
     {
         // Quit during lap 1: no real lap at all.
         LapSplitTracker t;
-        t.Accumulate({Tick(2, 30000, 30000)});
+        t.Observe(Reading(2, 30000, 30000));
         std::vector<wreckfest_telemetry::PlayerResult> ps{Tick(2, 30000, 30000, true)};
         t.Resolve(ps);
         Check(ps[0].best_lap_ms == 0, "QuitPartialLap: quit on lap 1 has no best lap");
@@ -605,8 +644,8 @@ void TestQuitPartialLapIsNotBestLap() {
     {
         // Timed-out DNF (still driving when the race ended) keeps its laps.
         LapSplitTracker t;
-        t.Accumulate({Tick(2, 90000, 95000)});
-        t.Accumulate({Tick(3, 85000, 180000)});
+        t.Observe(Reading(2, 90000, 95000));
+        t.Observe(Reading(3, 85000, 180000));
         std::vector<wreckfest_telemetry::PlayerResult> ps{Tick(3, 85000, 230000, true)};
         ps[0].best_lap_ms = 85000;
         t.Resolve(ps);
@@ -637,6 +676,7 @@ int main() {
     TestRaceRoster();
     TestReplayRecorder();
     TestReplayEncode();
+    TestLapTrackerFromTheGreenLight();
     TestQuitPartialLapIsNotBestLap();
 
     if (g_failures == 0) {

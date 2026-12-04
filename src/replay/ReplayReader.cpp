@@ -97,13 +97,15 @@ std::vector<ReplayCar> ReadReplayCars(uintptr_t moduleBase, uintptr_t tableBase,
         auto word = ReadI32(addr + OFF_FINISHED_FLAG);
         auto timer = ReadI32(addr + OFF_CURRENT_LAP);
         auto last = ReadI32(addr + OFF_LAST_LAP);
-        if (!word || !timer || !last) continue;
+        auto total = ReadI32(addr + OFF_TOTAL_TIME);
+        if (!word || !timer || !last || !total) continue;
         ReplayCar car;
         car.slot = static_cast<int>((addr - slot0) / SLOT_STRIDE);
         car.position = (*word & 0xff) + 1;
         car.lap_counter = (*word >> 8) & 0xff;
         car.lap_timer_ms = *timer;
         car.last_lap_ms = *last;
+        car.total_time_ms = *total;
         auto sim = sims.find(car.slot);
         car.has_car = sim != sims.end() && ReadCar(sim->second, car);
         if (damageData && car.slot < damageCount) ReadDamage(damageData, car.slot, car);
