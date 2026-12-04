@@ -29,7 +29,7 @@ void ReplayRecorder::Clear() {
     samples_.clear();
 }
 
-void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& cars, const LapSplitTracker& laps) {
+void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& cars, LapSplitTracker& laps) {
     // the green light: lap timers moving, all the moving ones still near zero (a seat left over from an
     // earlier race can keep a stale timer, but it doesn't move)
     bool moving = false, nearZero = true;
@@ -50,6 +50,7 @@ void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& car
     // start, or start over when a race starts behind the recorded clock (restart, or the next race)
     if (starting && (!recording_ || maxTimer < lastClock_ - kRestartJumpMs)) {
         Clear();
+        laps.Clear();   // no laps done yet; a seat's counter needn't go backwards between races to drop its old ones
         recording_ = true;
     }
     if (!recording_ || !raceStarted) return;

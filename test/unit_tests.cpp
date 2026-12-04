@@ -535,6 +535,19 @@ void TestReplayRecorder() {
     j = rec.Take({a}, laps);
     Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 2500, "ReplayRecorder: a restart starts a new recording");
 
+    // a seat whose lap counter never passed 1 (quit in lap 1, which writes the unfinished lap as a last lap) keeps
+    // that lap into the next race, as its counter doesn't go backwards; the green light drops it, so it doesn't
+    // push the next race's clock ahead (which also delayed the start, restarting the recording for 10 s)
+    obs(true, {Car(0, 1, 0, 0), Car(2, 1, 0, 0)});
+    for (int ms = 500; ms <= 3000; ms += 500) obs(true, {Car(0, 1, ms, 0), Car(2, 1, ms, 0)});
+    obs(true, {Car(0, 1, 3000, 0), Car(2, 1, 3000, 43000)});   // slot 2 quits
+    rec.Take({a}, laps);
+    obs(true, {Car(0, 1, 0, 0), Car(2, 1, 0, 43000)});
+    for (int ms = 500; ms <= 3000; ms += 500) obs(true, {Car(0, 1, ms, 0), Car(2, 1, ms, 43000)});
+    j = rec.Take({a}, laps);
+    Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 2500 && laps.CompletedMs(2) == 0,
+          "ReplayRecorder: a lap left over from the last race doesn't carry into the next");
+
     // online: lap timers run from zero while the game hasn't started this client's race (cars at a staging
     // spot), then the cars are put on the grid and the race starts -- only the started race is recorded
     obs(false, {Car(0, 1, 0, 0, -2000)});

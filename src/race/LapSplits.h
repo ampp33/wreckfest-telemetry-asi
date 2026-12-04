@@ -32,6 +32,10 @@ public:
     // same slot).
     void Observe(const std::vector<LapReading>& slots);
 
+    // Forget every slot, at a race's green light: a seat whose counter never
+    // passed 1 (quit in lap 1) would otherwise keep its last race's laps.
+    void Clear() { slots_.clear(); }
+
     // The laps seen for `slot` so far, in order, as observed (not
     // cross-checked; see Resolve), and their sum: the race clock at the
     // slot's last line crossing.

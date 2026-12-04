@@ -52,8 +52,8 @@ std::vector<LapReading> LapReadings(const std::vector<ReplayCar>& cars);
 class ReplayRecorder {
 public:
     // raceStarted: the game's own bgIsRaceStarted() (offsets::RACE_STARTED_FLAG_OFF).
-    // `laps` has already observed this tick's cars.
-    void Observe(bool raceStarted, const std::vector<ReplayCar>& cars, const LapSplitTracker& laps);
+    // `laps` has already observed this tick's cars; the green light clears it.
+    void Observe(bool raceStarted, const std::vector<ReplayCar>& cars, LapSplitTracker& laps);
 
     // The replay JSON for `players`, in finishing order (the API's
     // results_roster order: racers[i] is roster entry i), or nullopt if
