@@ -145,6 +145,12 @@ constexpr uint64_t SIM_VELOCITY_OFF = 0x7e0;  // 3 x float32 m/s; speed = length
 constexpr uint64_t SIM_GEAR_OFF = 0xe44;      // int32: 0 neutral, -1 reverse
 constexpr uint64_t SIM_WHEEL_SLIP_OFF = 0x9e4;  // float32 per wheel at + w*SIM_WHEEL_STRIDE, w 0-1 front, 2-3 rear
 constexpr uint64_t SIM_WHEEL_STRIDE = 0x10;
+// A word of state bits; SIM_RESETTING_BIT is on for the 3 s after the game puts the car back on the road (a reset,
+// the player's or the AI's), from the very tick it lands. Also on while cars wait on the grid and in the menus, never
+// while driving. Found by diffing sim objects around known resets; verified live 2026-12-04 (Proton/Steam, solo
+// with 4 AI: 10 resets; online, 24 cars: 11 resets, other humans' included; no false ones in either).
+constexpr uint64_t SIM_FLAGS_OFF = 0x10e0;
+constexpr uint32_t SIM_RESETTING_BIT = 0x100;
 
 // Car health and per-sector damage, for the race replay. The registry object
 // DAMAGE_REGISTRY_NAME is a block descriptor {u64 data, int32 count = 24};

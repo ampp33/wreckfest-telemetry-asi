@@ -27,6 +27,7 @@ void ReplayRecorder::Clear() {
     running_.clear();
     times_.clear();
     samples_.clear();
+    resets_.clear();
 }
 
 void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& cars, LapSplitTracker& laps) {
@@ -35,16 +36,17 @@ void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& car
     bool moving = false, nearZero = true;
     int maxTimer = 0;
     std::set<int> movedNow;
+    std::map<int, ReplayCar> before;   // each slot's state last tick
+    before.swap(prevCar_);
+    for (const auto& c : cars) prevCar_[c.slot] = c;
     for (const auto& c : cars) {
-        auto prev = prevTimer_.find(c.slot);
-        if (prev == prevTimer_.end() || c.lap_timer_ms <= prev->second) continue;
+        auto prev = before.find(c.slot);
+        if (prev == before.end() || c.lap_timer_ms <= prev->second.lap_timer_ms) continue;
         moving = true;
         movedNow.insert(c.slot);
         if (c.lap_timer_ms >= kStartWindowMs || c.lap_counter > 1) nearZero = false;
         maxTimer = std::max(maxTimer, c.lap_timer_ms);
     }
-    prevTimer_.clear();
-    for (const auto& c : cars) prevTimer_[c.slot] = c.lap_timer_ms;
     bool starting = raceStarted && moving && nearZero;
 
     // start, or start over when a race starts behind the recorded clock (restart, or the next race)
@@ -60,6 +62,19 @@ void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& car
     for (const auto& c : cars) {
         if (running_.count(c.slot)) clock = std::max(clock, laps.CompletedMs(c.slot) + c.lap_timer_ms);
     }
+
+    // a reset: the car's resetting flag comes on (the tick it lands); it was where it was last tick. A flag already on
+    // last tick (cars waiting on the grid at the green light) isn't a new reset.
+    for (const auto& c : cars) {
+        auto prev = before.find(c.slot);
+        if (clock < 0 || !c.has_car || !c.resetting || prev == before.end() || !prev->second.has_car ||
+            prev->second.resetting) {
+            continue;
+        }
+        const ReplayCar& from = prev->second;
+        resets_[c.slot].push_back({clock, {from.x, from.y, from.z}, {c.x, c.y, c.z}});
+    }
+
     if (clock <= lastClock_) return;  // frozen (race over) or a stale tick: nothing new
     lastClock_ = clock;
 
@@ -117,8 +132,18 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
         const std::vector<int>& lapsMs = !p->lap_times_ms.empty() ? p->lap_times_ms
                                          : p->slot_index          ? laps.Splits(*p->slot_index)
                                                                   : none;
+        auto resets = nlohmann::json::array();
+        auto own = p->slot_index ? resets_.find(*p->slot_index) : resets_.end();
+        if (own != resets_.end()) {
+            auto decimeters = [](const std::array<float, 3>& at) {
+                return nlohmann::json::array({std::lround(at[0] * 10), std::lround(at[1] * 10), std::lround(at[2] * 10)});
+            };
+            for (const auto& r : own->second) {
+                resets.push_back({{"t_ms", r.t_ms}, {"from", decimeters(r.from)}, {"to", decimeters(r.to)}});
+            }
+        }
         racers.push_back({{"x", x}, {"y", y}, {"z", z}, {"kmh", kmh}, {"gear", gear}, {"pos", pos}, {"slip", slip},
-                          {"hp", hp}, {"dmg", dmg}, {"laps_ms", lapsMs}});
+                          {"hp", hp}, {"dmg", dmg}, {"laps_ms", lapsMs}, {"resets", resets}});
     }
     nlohmann::json out = {{"version", kReplayFormatVersion}, {"t_ms", times_}, {"racers", racers}};
     Clear();

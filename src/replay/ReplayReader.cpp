@@ -40,13 +40,15 @@ bool ReadCar(uintptr_t sim, ReplayCar& car) {
     }
     for (int w = 0; w < 4; ++w) v[6 + w] = ReadF32(sim + SIM_WHEEL_SLIP_OFF + w * SIM_WHEEL_STRIDE);
     auto gear = ReadI32(sim + SIM_GEAR_OFF);
-    if (!gear) return false;
+    auto flags = ReadI32(sim + SIM_FLAGS_OFF);
+    if (!gear || !flags) return false;
     for (auto& f : v) {
         if (!f || !std::isfinite(*f)) return false;
     }
     car.x = *v[0], car.y = *v[1], car.z = *v[2];
     car.speed_kmh = std::sqrt(*v[3] * *v[3] + *v[4] * *v[4] + *v[5] * *v[5]) * 3.6f;
     car.gear = *gear;
+    car.resetting = (static_cast<uint32_t>(*flags) & SIM_RESETTING_BIT) != 0;
     for (int w = 0; w < 4; ++w) car.slip[w] = *v[6 + w];
     return true;
 }

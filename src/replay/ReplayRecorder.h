@@ -14,7 +14,7 @@ namespace wreckfest_telemetry {
 
 // Bump when the replay JSON below changes shape. Written into the JSON as
 // "version"; the site checks it to know how to read the rest.
-constexpr int kReplayFormatVersion = 2;  // 2: + hp, dmg
+constexpr int kReplayFormatVersion = 3;  // 2: + hp, dmg; 3: + resets
 
 // One racer's live state at one poll tick (see ReadReplayCars).
 struct ReplayCar {
@@ -28,6 +28,7 @@ struct ReplayCar {
     float x = 0, y = 0, z = 0;  // meters, game's left-handed coordinates (y up)
     float speed_kmh = 0;
     int gear = 0;            // -1 reverse, 0 neutral
+    bool resetting = false;  // just put back on the road (offsets::SIM_RESETTING_BIT)
     std::array<float, 4> slip{};  // FL FR RL RR, ~0 gripping .. +-1 sliding
     bool has_damage = false;      // the two below resolved (offsets::DAMAGE_*)
     float health = 0;             // hit points left / max, 0..1
@@ -37,8 +38,15 @@ struct ReplayCar {
 // The lap fields of `cars`, for the lap tracker (read once a tick, shared with the replay).
 std::vector<LapReading> LapReadings(const std::vector<ReplayCar>& cars);
 
+// A car put back on the road: when (race clock), where it was the poll before, where it landed.
+struct ReplayReset {
+    int t_ms = 0;
+    std::array<float, 3> from{}, to{};
+};
+
 // Records every racer about once a second, from the green light until the
-// lap timers stop, for the site's race replay. Observe() every poll tick;
+// lap timers stop, for the site's race replay, and every reset as it happens
+// (seen at poll rate, where the car's resetting flag comes on). Observe() every poll tick;
 // Take() once when the race is logged.
 //
 // Samples are timed by the race clock (a racer's completed laps, from the
@@ -68,10 +76,11 @@ public:
 private:
     bool recording_ = false;
     int lastClock_ = -1;
-    std::map<int, int> prevTimer_;           // slot -> lap timer last tick, to see the start
+    std::map<int, ReplayCar> prevCar_;       // slot -> its state last tick: timers moving (the start), resets
     std::set<int> running_;                  // slots whose timer has moved this recording (others are leftovers)
     std::vector<int> times_;                 // race clock at each sample
     std::vector<std::map<int, ReplayCar>> samples_;  // per sample: slot -> state
+    std::map<int, std::vector<ReplayReset>> resets_; // slot -> its resets, in order
 };
 
 }  // namespace wreckfest_telemetry

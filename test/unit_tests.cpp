@@ -569,12 +569,34 @@ void TestReplayRecorder() {
     obs(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
     for (int ms = 500; ms <= 2000; ms += 500) obs(true, {hurt(ms), Car(1, 1, ms, 0)});
     j = rec.Take({a, b}, laps);   // racers[0] is slot 1 (b), racers[1] is slot 0 (a)
-    Check(j && (*j)["version"] == 2, "ReplayRecorder: damage bumps the format to 2");
+    Check(j.has_value(), "ReplayRecorder: a race with damage comes back");
     if (j) {
         auto& r = (*j)["racers"];
         Check(r[1]["hp"][0] == 69 && r[1]["dmg"][0] == nlohmann::json::array({79, 129, 0, 0}),
               "ReplayRecorder: health (rounded up like the HUD) and sector damage in whole percent");
         Check(r[0]["hp"][0].is_null() && r[0]["dmg"][0].is_null(), "ReplayRecorder: no damage data is null");
+    }
+
+    // resets (format 3): the resetting flag coming on is a reset, at that tick's clock, from last tick's spot to this
+    // one's; staying on (the 3 s after) isn't another, nor a flag already on at the green light (waiting on the grid)
+    auto car = [](int slot, int ms, float x, bool resetting) {
+        ReplayCar c = Car(slot, 1, ms, 0, x);
+        c.resetting = resetting;
+        return c;
+    };
+    obs(true, {car(0, 0, 0, true), car(1, 0, 5, true)});   // the grid, ghosted
+    for (int ms = 500; ms <= 8000; ms += 500) {
+        bool slot0Resetting = ms >= 4000 && ms < 7000;
+        float slot0X = ms < 4000 ? ms / 100.0f : 12.5f + ms / 1000.0f;   // put back from x 35 to x 16.5
+        obs(true, {car(0, ms, slot0X, slot0Resetting), car(1, ms, 5 + ms / 100.0f, ms == 500)});
+    }
+    j = rec.Take({a, b}, laps);   // racers[0] is slot 1 (b), racers[1] is slot 0 (a)
+    Check(j && (*j)["version"] == 3, "ReplayRecorder: resets bump the format to 3");
+    if (j) {
+        auto& r = (*j)["racers"];
+        Check(r[1]["resets"] == nlohmann::json::parse(R"([{"t_ms": 4000, "from": [350, 0, 0], "to": [165, 0, 0]}])"),
+              "ReplayRecorder: a reset's clock, and where the car was taken from and put back, in decimeters");
+        Check(r[0]["resets"].empty(), "ReplayRecorder: still ghosted from the grid isn't a reset");
     }
 }
 
