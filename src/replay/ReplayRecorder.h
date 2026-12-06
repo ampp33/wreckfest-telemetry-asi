@@ -44,7 +44,8 @@ struct ReplayReset {
     std::array<float, 3> from{}, to{};
 };
 
-// Records every racer about once a second, from the green light until the
+// Records every racer about twice a second (plus, at Take(), a sample exactly
+// at each lap end, interpolated), from the green light until the
 // lap timers stop, for the site's race replay, and every reset as it happens
 // (seen at poll rate, where the car's resetting flag comes on). Observe() every poll tick;
 // Take() once when the race is logged.

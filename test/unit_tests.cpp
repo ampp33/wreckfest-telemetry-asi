@@ -496,15 +496,17 @@ void TestReplayRecorder() {
     if (j) {
         Check((*j)["version"] == kReplayFormatVersion, "ReplayRecorder: the format version is in the JSON");
         auto& t = (*j)["t_ms"];
-        Check(t.size() == 65 && t[0] == 300 && t[64] == 64300, "ReplayRecorder: one sample a second of race clock, none while frozen");
+        Check(t.size() == 130 && t[0] == 300 && t[129] == 64300, "ReplayRecorder: two samples a second of race clock, none while frozen");
+        Check(t[119] == 59800 && t[120] == 60200 && t[121] == 60300 && (*j)["racers"][1]["x"][120] == 602,
+              "ReplayRecorder: a sample exactly at the line crossing, positions interpolated");
         auto& racers = (*j)["racers"];
         Check(racers.size() == 3, "ReplayRecorder: one racer per roster entry");
         Check(racers[0]["laps_ms"] == std::vector<int>{60200} && racers[1]["laps_ms"].empty(),
               "ReplayRecorder: racers in finishing order with their own laps");
-        Check(racers[1]["x"][10] == 103 && racers[1]["kmh"][0] == 100 && racers[1]["pos"][0] == 1,
+        Check(racers[1]["x"][20] == 103 &&racers[1]["kmh"][0] == 100 && racers[1]["pos"][0] == 1,
               "ReplayRecorder: decimeters, rounded km/h, live position");
         Check(racers[1]["slip"][0] == nlohmann::json::array({1, 50, 120, 0}), "ReplayRecorder: slip as whole percent, unsigned");
-        Check(racers[2]["x"].size() == 65 && racers[2]["x"][0].is_null(), "ReplayRecorder: an unrecorded racer is all nulls");
+        Check(racers[2]["x"].size() == 130 &&racers[2]["x"][0].is_null(), "ReplayRecorder: an unrecorded racer is all nulls");
     }
     Check(!rec.Take({a, b}, laps).has_value(), "ReplayRecorder: Take clears the recording");
 
@@ -525,7 +527,7 @@ void TestReplayRecorder() {
     obs(true, {Car(0, 1, 0, 0), Car(5, 3, 95000, 0)});
     for (int ms = 500; ms <= 3000; ms += 500) obs(true, {Car(0, 1, ms, 0), Car(5, 3, 95000, 0)});
     j = rec.Take({a}, laps);
-    Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 2500, "ReplayRecorder: a stale seat doesn't block or skew recording");
+    Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 3000, "ReplayRecorder: a stale seat doesn't block or skew recording");
 
     // restart: a new green light behind the recorded clock starts over
     obs(true, {Car(0, 1, 0, 0)});
@@ -533,7 +535,7 @@ void TestReplayRecorder() {
     obs(true, {Car(0, 1, 0, 0)});
     for (int ms = 500; ms <= 3000; ms += 500) obs(true, {Car(0, 1, ms, 0)});
     j = rec.Take({a}, laps);
-    Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 2500, "ReplayRecorder: a restart starts a new recording");
+    Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 3000, "ReplayRecorder: a restart starts a new recording");
 
     // a seat whose lap counter never passed 1 (quit in lap 1, which writes the unfinished lap as a last lap) keeps
     // that lap into the next race, as its counter doesn't go backwards; the green light drops it, so it doesn't
@@ -545,7 +547,7 @@ void TestReplayRecorder() {
     obs(true, {Car(0, 1, 0, 0), Car(2, 1, 0, 43000)});
     for (int ms = 500; ms <= 3000; ms += 500) obs(true, {Car(0, 1, ms, 0), Car(2, 1, ms, 43000)});
     j = rec.Take({a}, laps);
-    Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 2500 && laps.CompletedMs(2) == 0,
+    Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 3000 && laps.CompletedMs(2) == 0,
           "ReplayRecorder: a lap left over from the last race doesn't carry into the next");
 
     // online: lap timers run from zero while the game hasn't started this client's race (cars at a staging

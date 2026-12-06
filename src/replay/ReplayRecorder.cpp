@@ -7,10 +7,31 @@ namespace wreckfest_telemetry {
 
 namespace {
 
-constexpr int kSampleMs = 1000;
+constexpr int kSampleMs = 500;        // every poll (WorkerThread's kPollIntervalSeconds)
 constexpr int kStartWindowMs = 10000;   // timers must start moving below this to count as a race start
 constexpr int kRestartJumpMs = 5000;    // the clock going back this far = a new race
-constexpr size_t kMaxSamples = 2 * 60 * 60;  // two hours, a safety cap
+constexpr size_t kMaxSamples = 2 * 60 * 60 * 2;  // two hours, a safety cap
+
+// The cars at clock t, between sample a (at ta) and b (at tb): position and speed linear, the rest from the nearer
+// sample. A car seen in only one of them, or reset in between, is as the nearer sample has it.
+std::map<int, ReplayCar> Between(const std::map<int, ReplayCar>& a, int ta, const std::map<int, ReplayCar>& b, int tb,
+                                 int t, const std::map<int, std::vector<ReplayReset>>& resets) {
+    float f = static_cast<float>(t - ta) / (tb - ta);
+    std::map<int, ReplayCar> out = f < 0.5f ? a : b;
+    for (auto& [slot, c] : out) {
+        auto ia = a.find(slot), ib = b.find(slot);
+        if (ia == a.end() || ib == b.end() || !ia->second.has_car || !ib->second.has_car) continue;
+        auto own = resets.find(slot);
+        if (own != resets.end() && std::any_of(own->second.begin(), own->second.end(),
+                                               [&](const ReplayReset& r) { return ta < r.t_ms && r.t_ms <= tb; })) {
+            continue;
+        }
+        auto lerp = [f](float p, float q) { return p + (q - p) * f; };
+        const ReplayCar &p = ia->second, &q = ib->second;
+        c.x = lerp(p.x, q.x), c.y = lerp(p.y, q.y), c.z = lerp(p.z, q.z), c.speed_kmh = lerp(p.speed_kmh, q.speed_kmh);
+    }
+    return out;
+}
 
 }  // namespace
 
@@ -95,6 +116,28 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
     std::stable_sort(ordered.begin(), ordered.end(),
                      [](const PlayerResult* a, const PlayerResult* b) { return a->position < b->position; });
 
+    // lap times: the resolved ones (cross-checked, final lap included) when Resolve could vouch for them, else
+    // the laps seen (the final lap never shows as one; see LapSplitTracker::Resolve)
+    const std::vector<int> none;
+    auto lapsOf = [&](const PlayerResult* p) -> const std::vector<int>& {
+        return !p->lap_times_ms.empty() ? p->lap_times_ms : p->slot_index ? laps.Splits(*p->slot_index) : none;
+    };
+
+    // a sample exactly at every racer's every line crossing (lap ends, finish included), between the polls around it
+    std::set<int> lineTimes;
+    for (const auto* p : ordered) {
+        int end = 0;
+        for (int ms : lapsOf(p)) lineTimes.insert(end += ms);
+    }
+    for (int t : lineTimes) {
+        auto it = std::lower_bound(times_.begin(), times_.end(), t);
+        if (it == times_.begin() || it == times_.end() || *it == t) continue;  // outside the recording, or sampled
+        auto i = it - times_.begin();
+        auto sample = Between(samples_[i - 1], times_[i - 1], samples_[i], times_[i], t, resets_);
+        times_.insert(it, t);
+        samples_.insert(samples_.begin() + i, std::move(sample));
+    }
+
     auto racers = nlohmann::json::array();
     for (const auto* p : ordered) {
         // every roster entry gets a racer, all nulls if unrecorded, so racers[i] stays roster entry i
@@ -126,12 +169,7 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
             for (float s : c.slip) wheels.push_back(std::min(999L, std::lround(std::fabs(s) * 100)));  // whole percent
             slip.push_back(wheels);
         }
-        // lap times: the resolved ones (cross-checked, final lap included) when Resolve could vouch for them, else
-        // the laps seen (the final lap never shows as one; see LapSplitTracker::Resolve)
-        const std::vector<int> none;
-        const std::vector<int>& lapsMs = !p->lap_times_ms.empty() ? p->lap_times_ms
-                                         : p->slot_index          ? laps.Splits(*p->slot_index)
-                                                                  : none;
+        const std::vector<int>& lapsMs = lapsOf(p);
         auto resets = nlohmann::json::array();
         auto own = p->slot_index ? resets_.find(*p->slot_index) : resets_.end();
         if (own != resets_.end()) {
