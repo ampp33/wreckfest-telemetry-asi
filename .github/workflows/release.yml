@@ -80,11 +80,10 @@ jobs:
           curl -sL -o ual.zip https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/x64-latest/version-x64.zip
           unzip -p ual.zip version.dll > dist/version.dll
 
-          # Version goes in the .asi filename itself, not just the zip --
-          # once extracted into the game's install root, so that users can
-          # tell which version of the plugin they have installed
-          cp build/wreckfest_telemetry.asi "dist/scripts/wreckfest_telemetry-${VERSION}.asi"
-          echo "your-per-user-api-key-from-settings-page" > dist/scripts/api-key.txt
+          # Fixed filename and no api-key.txt (users download theirs from the
+          # site's plugin page), so upgrading is just extract-and-overwrite:
+          # no second .asi left behind, no real key clobbered by a placeholder.
+          cp build/wreckfest_telemetry.asi dist/scripts/wreckfest_telemetry.asi
 
           cd dist && zip -r "../wreckfest-telemetry-asi-${VERSION}.zip" .
 
