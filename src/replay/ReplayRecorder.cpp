@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace wreckfest_telemetry {
 
@@ -10,6 +11,11 @@ namespace {
 constexpr int kSampleMs = 500;        // every poll (WorkerThread's kPollIntervalSeconds)
 constexpr int kStartWindowMs = 10000;   // timers must start moving below this to count as a race start
 constexpr int kRestartJumpMs = 5000;    // the clock going back this far = a new race
+constexpr int kMaxClockGapMs = 2000;    // a bigger gap between the server's clock and this client's isn't believed
+constexpr int kClockSlackMs = 100;     // a per-frame clock advancing this much less than wall time stopped mid-tick
+// A frame writes the race clock, then runs its physics: positions read beside clock C are the cars at C + one 16 ms
+// tick (measured online 2026-12-09, Drytown: the game's own crossing times sit 17.5-19 ms after the clock-C reading)
+constexpr int kTickMs = 16;
 constexpr size_t kMaxSamples = 2 * 60 * 60 * 2;  // two hours, a safety cap
 
 // The cars at clock t, between sample a (at ta) and b (at tb): position and speed linear, the rest from the nearer
@@ -35,6 +41,19 @@ std::map<int, ReplayCar> Between(const std::map<int, ReplayCar>& a, int ta, cons
 
 }  // namespace
 
+void SetHeadingDrift(ReplayCar& car, float fx, float fz, float vx, float vz) {
+    constexpr float kDeg = 57.29578f;
+    constexpr float kStillMs = 5 / 3.6f;  // below 5 km/h the velocity's direction is mostly noise
+    float heading = std::atan2(fx, fz) * kDeg;
+    car.heading_deg = heading < 0 ? heading + 360 : heading;
+    if (std::hypot(vx, vz) < kStillMs) {
+        car.drift_deg = 0;
+        return;
+    }
+    float d = std::atan2(vx, vz) * kDeg - heading;
+    car.drift_deg = d > 180 ? d - 360 : d <= -180 ? d + 360 : d;
+}
+
 std::vector<LapReading> LapReadings(const std::vector<ReplayCar>& cars) {
     std::vector<LapReading> out;
     out.reserve(cars.size());
@@ -49,9 +68,12 @@ void ReplayRecorder::Clear() {
     times_.clear();
     samples_.clear();
     resets_.clear();
+    crossings_.clear();
+    extraTail_ = false;
 }
 
-void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& cars, LapSplitTracker& laps) {
+bool ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& cars, LapSplitTracker& laps,
+                             int64_t wallMs) {
     // the green light: lap timers moving, all the moving ones still near zero (a seat left over from an
     // earlier race can keep a stale timer, but it doesn't move)
     bool moving = false, nearZero = true;
@@ -60,6 +82,8 @@ void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& car
     std::map<int, ReplayCar> before;   // each slot's state last tick
     before.swap(prevCar_);
     for (const auto& c : cars) prevCar_[c.slot] = c;
+    const int64_t tickMs = wallMs - lastTickWall_;   // since `before`
+    lastTickWall_ = wallMs;
     for (const auto& c : cars) {
         auto prev = before.find(c.slot);
         if (prev == before.end() || c.lap_timer_ms <= prev->second.lap_timer_ms) continue;
@@ -71,18 +95,41 @@ void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& car
     bool starting = raceStarted && moving && nearZero;
 
     // start, or start over when a race starts behind the recorded clock (restart, or the next race)
-    if (starting && (!recording_ || maxTimer < lastClock_ - kRestartJumpMs)) {
+    const bool started = starting && (!recording_ || maxTimer < lastClock_ - kRestartJumpMs);
+    if (started) {
         Clear();
         laps.Clear();   // no laps done yet; a seat's counter needn't go backwards between races to drop its old ones
         recording_ = true;
     }
-    if (!recording_ || !raceStarted) return;
+    if (!recording_ || !raceStarted) return started;
     running_.insert(movedNow.begin(), movedNow.end());
+    for (const auto& c : cars) {
+        if (running_.count(c.slot) && c.lap_start_ms > 0) crossings_[c.slot].insert(c.lap_start_ms);
+    }
 
     int clock = -1;
     for (const auto& c : cars) {
         if (running_.count(c.slot)) clock = std::max(clock, laps.CompletedMs(c.slot) + c.lap_timer_ms);
     }
+    // what samples and resets are timed by: the per-frame race clock, as the positions are read the same frame;
+    // online the slot timers above step only every ~384 ms (they still tell when the race starts and restarts).
+    // Within a second of them, or it's not trusted. Each car's stops at its finish, so it counts only if it ran
+    // the whole time since last tick: when the last human finishes (offline every car's stops then, the AI's
+    // results simulated) the cars drive on, and a clock that stopped mid-tick would time their later positions.
+    int frameClock = -1;
+    bool anyFrameClock = false;
+    for (const auto& c : cars) {
+        if (!running_.count(c.slot) || c.race_clock_ms < 0 || std::abs(c.race_clock_ms - clock) >= 1000) continue;
+        anyFrameClock = true;
+        auto prev = before.find(c.slot);
+        if (prev != before.end() && prev->second.race_clock_ms >= 0 &&
+            c.race_clock_ms - prev->second.race_clock_ms >= tickMs - kClockSlackMs) {
+            frameClock = std::max(frameClock, c.race_clock_ms);
+        }
+    }
+    // every per-frame clock stopped since last tick: the race is over (or paused)
+    const bool stopped = anyFrameClock && frameClock < 0;
+    const int stamp = frameClock >= 0 ? frameClock + kTickMs : clock;
 
     // a reset: the car's resetting flag comes on (the tick it lands); it was where it was last tick. A flag already on
     // last tick (cars waiting on the grid at the green light) isn't a new reset.
@@ -93,17 +140,37 @@ void ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& car
             continue;
         }
         const ReplayCar& from = prev->second;
-        resets_[c.slot].push_back({clock, {from.x, from.y, from.z}, {c.x, c.y, c.z}});
+        resets_[c.slot].push_back({stamp, {from.x, from.y, from.z}, {c.x, c.y, c.z}});
     }
 
-    if (clock <= lastClock_) return;  // frozen (race over) or a stale tick: nothing new
-    lastClock_ = clock;
+    const bool frozen = clock <= lastClock_ || stopped;
+    lastClock_ = std::max(lastClock_, clock);
+    if (frozen) {
+        // the last human crossed the line since the last sample (or the game is paused, or a stale tick). The cars
+        // still drive on, so one more sample, timed by wall time since the last one, for Take to put the crossings
+        // since on the line; it then drops it.
+        if (clock >= 0 && !extraTail_ && !times_.empty() && samples_.size() < kMaxSamples &&
+            wallMs > lastSampleWall_) {
+            times_.push_back(times_.back() + static_cast<int>(wallMs - lastSampleWall_));
+            auto& sample = samples_.emplace_back();
+            for (const auto& c : cars) sample[c.slot] = c;
+            extraTail_ = true;
+        }
+        return started;
+    }
+    if (extraTail_) {  // the clock moved again: that was a pause, not the finish
+        times_.pop_back();
+        samples_.pop_back();
+        extraTail_ = false;
+    }
 
-    if (samples_.size() >= kMaxSamples) return;
-    if (!times_.empty() && clock - times_.back() < kSampleMs - 50) return;  // a poll early by a few ms still counts
-    times_.push_back(clock);
+    if (samples_.size() >= kMaxSamples) return started;
+    if (!times_.empty() && stamp - times_.back() < kSampleMs - 50) return started;  // a poll early by a few ms still counts
+    lastSampleWall_ = wallMs;
+    times_.push_back(stamp);
     auto& sample = samples_.emplace_back();
     for (const auto& c : cars) sample[c.slot] = c;
+    return started;
 }
 
 std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResult>& players, const LapSplitTracker& laps) {
@@ -123,25 +190,81 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
         return !p->lap_times_ms.empty() ? p->lap_times_ms : p->slot_index ? laps.Splits(*p->slot_index) : none;
     };
 
-    // a sample exactly at every racer's every line crossing (lap ends, finish included), between the polls around it
-    std::set<int> lineTimes;
+    // onto the lap times' clock: online they're the server's, and this client's per-frame clock started a little
+    // later (offsets::LAP_RECORD_*), so a lap's end on it came that much earlier than its time says. The gap differs
+    // per car (seen 244-253 ms on one server, steady per car within a few ms): each car's is the median over its
+    // crossings seen, each paired with its nearest lap end (the record skips some, so never by index). The samples
+    // move by the median car's; each lap end's sample puts its own car at its own crossing (below).
+    auto median = [](std::vector<int> v) {
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+        return v[v.size() / 2];
+    };
+    std::map<int, int> carGap;   // slot -> lap end (server) - crossing (this client)
+    for (const auto* p : ordered) {
+        auto seen = p->slot_index ? crossings_.find(*p->slot_index) : crossings_.end();
+        if (seen == crossings_.end()) continue;
+        std::vector<int> ends, gaps;
+        int end = 0;
+        for (int ms : lapsOf(p)) ends.push_back(end += ms);
+        for (int crossed : seen->second) {
+            int best = kMaxClockGapMs;
+            for (int e : ends) {
+                if (std::abs(e - crossed) < std::abs(best)) best = e - crossed;
+            }
+            if (std::abs(best) < kMaxClockGapMs) gaps.push_back(best);
+        }
+        if (!gaps.empty()) carGap[*p->slot_index] = median(gaps);
+    }
+    int gap = 0;
+    if (!carGap.empty()) {
+        std::vector<int> all;
+        for (const auto& [slot, g] : carGap) all.push_back(g);
+        gap = median(all);
+        for (int& t : times_) t += gap;
+        for (auto& [slot, list] : resets_) {
+            for (auto& r : list) r.t_ms += gap;
+        }
+    }
+
+    // the cars between the samples around clock t, or nullopt outside the recording
+    auto at = [&](int t) -> std::optional<std::map<int, ReplayCar>> {
+        auto it = std::lower_bound(times_.begin(), times_.end(), t);
+        if (it == times_.begin() || it == times_.end()) return std::nullopt;
+        auto i = it - times_.begin();
+        return Between(samples_[i - 1], times_[i - 1], samples_[i], times_[i], t, resets_);
+    };
+    // a sample exactly at every racer's every line crossing (lap ends, finish included), between the polls around it;
+    // the car crossing then is where it was at its own crossing (its gap, not the median's)
+    std::map<int, std::vector<int>> lineTimes;   // lap end -> the slots crossing then
     for (const auto* p : ordered) {
         int end = 0;
-        for (int ms : lapsOf(p)) lineTimes.insert(end += ms);
+        for (int ms : lapsOf(p)) lineTimes[end += ms].push_back(p->slot_index ? *p->slot_index : -1);
     }
-    for (int t : lineTimes) {
+    for (const auto& [t, slots] : lineTimes) {
         auto it = std::lower_bound(times_.begin(), times_.end(), t);
         if (it == times_.begin() || it == times_.end() || *it == t) continue;  // outside the recording, or sampled
-        auto i = it - times_.begin();
-        auto sample = Between(samples_[i - 1], times_[i - 1], samples_[i], times_[i], t, resets_);
-        times_.insert(it, t);
+        auto sample = *at(t);
+        for (int slot : slots) {
+            auto own = carGap.find(slot);
+            if (own == carGap.end() || own->second == gap) continue;
+            auto then = at(t - own->second + gap);
+            auto car = then ? then->find(slot) : sample.end();
+            if (then && car != then->end()) sample[slot] = car->second;
+        }
+        auto i = std::lower_bound(times_.begin(), times_.end(), t) - times_.begin();
+        times_.insert(times_.begin() + i, t);
         samples_.insert(samples_.begin() + i, std::move(sample));
+    }
+    if (extraTail_) {  // past the finish: only there to place the last crossing
+        times_.pop_back();
+        samples_.pop_back();
     }
 
     auto racers = nlohmann::json::array();
     for (const auto* p : ordered) {
         // every roster entry gets a racer, all nulls if unrecorded, so racers[i] stays roster entry i
-        nlohmann::json x = nlohmann::json::array(), y = x, z = x, kmh = x, gear = x, pos = x, slip = x, hp = x, dmg = x;
+        nlohmann::json x = nlohmann::json::array(), y = x, z = x, kmh = x, hdg = x, drift = x, gear = x, pos = x,
+                       slip = x, hp = x, dmg = x;
         for (const auto& sample : samples_) {
             auto it = p->slot_index ? sample.find(*p->slot_index) : sample.end();
             if (it != sample.end() && it->second.has_damage) {
@@ -155,7 +278,7 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
                 dmg.push_back(nullptr);
             }
             if (it == sample.end() || !it->second.has_car) {
-                for (auto* a : {&x, &y, &z, &kmh, &gear, &pos, &slip}) a->push_back(nullptr);
+                for (auto* a : {&x, &y, &z, &kmh, &hdg, &drift, &gear, &pos, &slip}) a->push_back(nullptr);
                 continue;
             }
             const ReplayCar& c = it->second;
@@ -163,6 +286,8 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
             y.push_back(std::lround(c.y * 10));
             z.push_back(std::lround(c.z * 10));
             kmh.push_back(std::lround(c.speed_kmh));
+            hdg.push_back(std::lround(c.heading_deg) % 360);  // whole degrees
+            drift.push_back(std::lround(c.drift_deg));
             gear.push_back(c.gear);
             pos.push_back(c.position);
             auto wheels = nlohmann::json::array();
@@ -180,8 +305,8 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
                 resets.push_back({{"t_ms", r.t_ms}, {"from", decimeters(r.from)}, {"to", decimeters(r.to)}});
             }
         }
-        racers.push_back({{"x", x}, {"y", y}, {"z", z}, {"kmh", kmh}, {"gear", gear}, {"pos", pos}, {"slip", slip},
-                          {"hp", hp}, {"dmg", dmg}, {"laps_ms", lapsMs}, {"resets", resets}});
+        racers.push_back({{"x", x}, {"y", y}, {"z", z}, {"kmh", kmh}, {"hdg", hdg}, {"drift", drift}, {"gear", gear},
+                          {"pos", pos}, {"slip", slip}, {"hp", hp}, {"dmg", dmg}, {"laps_ms", lapsMs}, {"resets", resets}});
     }
     nlohmann::json out = {{"version", kReplayFormatVersion}, {"t_ms", times_}, {"racers", racers}};
     Clear();

@@ -55,11 +55,13 @@ constexpr bool kAlwaysDebugLog = false;
 // empty result (API posting disabled for the run) if it can't be reached.
 const wchar_t kRemoteConfigUrl[] = L"https://wfracelog.com/plugin/config.default.json";
 
-void ApplyAssists(uintptr_t base, uintptr_t tableBase, std::vector<PlayerResult>& players) {
-    auto assistsBySlot = ReadAssistsBySlot(base, tableBase);
+// After AssignRaceCars, which sets `ai` and the engine half of `parts.stats`.
+void ApplyRacerSimInfo(uintptr_t base, uintptr_t tableBase, std::vector<PlayerResult>& players) {
+    auto bySlot = ReadRacersBySlot(base, tableBase);
     for (auto& p : players) {
-        if (p.ai == false && p.slot_index && assistsBySlot.count(*p.slot_index)) {
-            p.assists = assistsBySlot[*p.slot_index];
+        if (p.ai == false && p.slot_index && bySlot.count(*p.slot_index)) {
+            p.assists = bySlot[*p.slot_index].assists;
+            p.parts.stats.weight_kg = bySlot[*p.slot_index].weight_kg;
         }
     }
 }
@@ -211,7 +213,14 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
     state.lapSplits.Observe(LapReadings(cars));
     bool wasRecording = state.replay.Recording();
     auto raceStarted = ReadI32(ctx.base + offsets::RACE_STARTED_FLAG_OFF);  // the flag is the low byte
-    state.replay.Observe(raceStarted && (*raceStarted & 0xff) != 0, cars, state.lapSplits);
+    auto wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch()).count();
+    // a new race: drop the last one's roster, which is only cleared when a race is logged or the local clock goes
+    // back -- an unlogged race this client only spectated left its racers in, and a seat's new driver was then
+    // reported as that seat's old driver quitting
+    if (state.replay.Observe(raceStarted && (*raceStarted & 0xff) != 0, cars, state.lapSplits, wallMs)) {
+        state.roster.Clear();
+    }
     if (state.replay.Recording() != wasRecording) {
         DebugLog(state.replay.Recording() ? L"replay: race start seen, recording" : L"replay: recording dropped");
     }
@@ -220,7 +229,7 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
         auto present = scrape.present;
         ResolveCarNames(ctx.base, *tableBase, present);
         AssignRaceCars(present, ReadRaceCars(*tableBase));
-        ApplyAssists(ctx.base, *tableBase, present);
+        ApplyRacerSimInfo(ctx.base, *tableBase, present);
         state.roster.SetCarInfo(present);
     }
 
@@ -294,7 +303,7 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
             // Tune screen).
             auto raceCars = ReadRaceCars(tableBase.value_or(0));
             AssignRaceCars(players, raceCars);
-            if (tableBase) ApplyAssists(ctx.base, *tableBase, players);
+            if (tableBase) ApplyRacerSimInfo(ctx.base, *tableBase, players);
             std::map<std::string, int> tuning;
             if (local) {
                 auto carKey = tableBase ? LocalPlayerCarKey(*tableBase, true) : std::nullopt;

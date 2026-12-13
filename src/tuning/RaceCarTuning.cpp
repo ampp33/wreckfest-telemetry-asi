@@ -1,5 +1,6 @@
 #include "tuning/RaceCarTuning.h"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -138,6 +139,54 @@ ArmorPart ArmorDetails(uintptr_t tableBase, const std::string& path) {
     return part;
 }
 
+// A wheel part's (".vtif"/".vtir") registry object is a different class from
+// an armor part's: its record pointer is at +0x38, not +0x0, and the record
+// has the same name property link. Verified live 2026-12-12 (Proton) on all
+// 3558 registered wheel parts -- every one but data/substitute/empty.* --
+// e.g. 19_race_car standard_tires_front3 -> "Runner" (Hotshot).
+constexpr uintptr_t kWheelRecordOff = 0x38;
+
+std::optional<std::string> WheelName(uintptr_t tableBase, const std::string& path) {
+    auto obj = HashRegistryLookup(tableBase, path);
+    if (!obj || *obj == 0) {
+        DebugLog((L"wheels:  '" + Escaped(path) + L"' -> NOT FOUND in registry").c_str());
+        return std::nullopt;
+    }
+    auto record = ReadU64(static_cast<uintptr_t>(*obj) + kWheelRecordOff);
+    DebugLog((L"wheels:  '" + Escaped(path) + L"' -> object " + Hex(*obj) + L", record " + Hex(record.value_or(0)))
+                 .c_str());
+    if (!record || *record < 0x10000) return std::nullopt;
+    return PartDisplayName(static_cast<uintptr_t>(*record));
+}
+
+// The assembly's engine path is already the per-spawn instance's registry
+// name ("vehicle/NN/<car>_<id>/data/.../<block>.veen" in every assembly
+// seen); the unprefixed "data/..." name is the unscaled base part, so it's
+// never used.
+constexpr uintptr_t kEngineStatsOff = 0x10;
+
+CarStats EngineStatsFor(uintptr_t tableBase, const std::vector<std::string>& paths) {
+    for (const auto& path : paths) {
+        if (!StartsWith(path, "vehicle/") || path.size() < 5 || path.compare(path.size() - 5, 5, ".veen") != 0) continue;
+        auto obj = HashRegistryLookup(tableBase, path);
+        std::array<float, 4> raw{};
+        for (size_t i = 0; i < raw.size(); ++i) {
+            auto v = obj && *obj ? ReadF32(static_cast<uintptr_t>(*obj) + kEngineStatsOff + i * 4) : std::nullopt;
+            if (!v) {
+                DebugLog((L"stats:   engine '" + Escaped(path) + L"' unreadable").c_str());
+                return {};
+            }
+            raw[i] = *v;
+        }
+        DebugLog((L"stats:   engine '" + Escaped(path) + L"' raw " + std::to_wstring(raw[1]) + L" W @ " +
+                  std::to_wstring(raw[0]) + L", " + std::to_wstring(raw[3]) + L" Nm @ " + std::to_wstring(raw[2]))
+                     .c_str());
+        return EngineStats(raw);
+    }
+    DebugLog(L"stats:   no per-spawn engine path in the assembly");
+    return {};
+}
+
 std::wstring FormatParts(const CarParts& parts) {
     std::wstring out = L"engine=" + (parts.engine.empty() ? L"?" : WidenAscii(parts.engine)) + L" |";
     for (const auto& [slot, preset] : parts.engine_parts) out += L" " + WidenAscii(slot) + L"=" + WidenAscii(preset);
@@ -146,6 +195,10 @@ std::wstring FormatParts(const CarParts& parts) {
         out += L" " + WidenAscii(slot) + L"=" + WidenAscii(part.code) +
                (part.name ? L"('" + Escaped(*part.name) + L"', " : L"(no name, ") +
                (part.weight_kg ? std::to_wstring(*part.weight_kg) + L" kg)" : L"? kg)");
+    }
+    out += L" | visual:";
+    for (const auto& [slot, name] : parts.visual) {
+        out += L" " + WidenAscii(slot) +L"=" + (name ? L"'" + Escaped(*name) + L"'" : L"?");
     }
     return out;
 }
@@ -190,7 +243,9 @@ std::vector<RaceCar> ReadRaceCars(uintptr_t tableBase) {
                          .c_str());
             auto paths = ReadAssemblyPaths(obj);
             car.tuning = TuningFromPartPaths(paths, car.codename);
-            car.parts = PartsFromPartPaths(paths, car.codename, lookupArmor);
+            car.parts = PartsFromPartPaths(paths, car.codename, lookupArmor,
+                                           [&](const std::string& path) { return WheelName(tableBase, path); });
+            car.parts.stats = EngineStatsFor(tableBase, paths);
         }
         DebugLog((L"tuning: race car slot " + std::to_wstring(car.slot) + L" '" + WidenAscii(name) + L"' -> " +
                   (car.ai ? L"AI, tuning not read" : FormatTuning(car.tuning)))
@@ -224,7 +279,7 @@ void AssignRaceCars(std::vector<PlayerResult>& players, const std::vector<RaceCa
                       L" -> assembly '" + Escaped(match->name) + L"'")
                          .c_str());
             p.ai = match->ai;
-            p.parts = match->parts;                     // empty for an AI car
+            p.parts = match->parts;                     // empty for an AI car; stats' weight set later from the sim
             if (!p.is_local) p.tuning = match->tuning;  // empty for an AI car
         } else if (matches > 1) {
             DebugLog((L"tuning: slot " + std::to_wstring(*p.slot_index) + L" has " + std::to_wstring(matches) +
