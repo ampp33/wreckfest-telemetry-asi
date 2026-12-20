@@ -12,9 +12,11 @@
 #include "debug/DebugLog.h"
 #include "PluginVersion.h"
 #include "io/Config.h"
-#include "io/JsonlLog.h"
 #include "io/PluginPaths.h"
 #include "io/Queue.h"
+#include "io/RaceJson.h"
+#include "io/RaceStore.h"
+#include "io/Upgrade.h"
 #include "memory/ProcessMemory.h"
 #include "memory/SehGuard.h"
 #include "net/SupabaseClient.h"
@@ -72,7 +74,7 @@ std::chrono::steady_clock::time_point SecondsFromNow(double seconds) {
 }
 
 void AppendMarker(HMODULE hModule, const std::wstring& line) {
-    std::wstring path = PluginFilePath(hModule, L"asi_loaded.txt");
+    std::wstring path = PluginDataPath(hModule, L"asi_loaded.txt");
     if (path.empty()) return;
     std::wofstream out(path.c_str(), std::ios::app);
     if (out) out << line << L"\n";
@@ -112,27 +114,42 @@ struct WorkerLoopState {
     std::chrono::steady_clock::time_point nextHeartbeatAt;  // epoch: first tick sends one
 };
 
-void EmitRace(const RaceResult& race, const std::wstring& logPath, const ApiConfig& apiConfig,
-              const std::wstring& queuePath, const std::wstring& deadPath, bool allowApi) {
-    bool logged = AppendRaceLog(race, logPath, false);
-    DebugLog((L"race logged: " + WidenAscii(race.track) + L" (" +
-              WidenAscii(logged ? "ok" : "FAILED TO WRITE LOG FILE") + L")")
-                 .c_str());
-    if (logged) {
-        int dropped = TrimRaceLog(logPath);
-        if (dropped > 0) {
-            DebugLog((L"race log trimmed: dropped the oldest " + std::to_wstring(dropped) + L" races").c_str());
-        } else if (dropped < 0) {
-            DebugLog(L"race log trim FAILED (file unreadable or locked) -- will retry after the next race");
-        }
+// The replay as the API takes it: gzipped, then base64. "" (sent without
+// one) if it won't compress or is over the API's limit, which would
+// otherwise get the whole race rejected.
+std::string EncodeReplay(const nlohmann::json& replay) {
+    auto gz = Gzip(replay.dump());
+    std::wstring samples = std::to_wstring(replay["t_ms"].size()) + L" samples, ";
+    if (!gz) {
+        DebugLog((L"replay: " + samples + L"gzip FAILED -- not sent").c_str());
+        return "";
     }
-    if (!allowApi) {
-        DebugLog(L"API post skipped: local player identity unconfirmed this race");
-        return;
+    std::wstring size = std::to_wstring(gz->size()) + L" bytes gzipped";
+    if (gz->size() > kMaxReplayGzipBytes) {
+        DebugLog((L"replay: " + samples + size + L", over the API's limit -- not sent").c_str());
+        return "";
     }
+    DebugLog((L"replay: " + samples + size).c_str());
+    return Base64(*gz);
+}
+
+// Hands a finished race to the race folders (io/RaceStore.h, io/Queue.h):
+// posted and recorded in uploaded\, kept in pending\ to retry, or kept in
+// failed\ when the API rejects it or it can't be posted -- no local player
+// identified, or `allowApi` false (the local player's identity is in doubt
+// this race) -- so it's there for review.
+void EmitRace(const RaceResult& race, const ApiConfig& apiConfig, const RaceDirs& dirs, bool allowApi) {
+    std::string id = NewRaceId(dirs);
+    DebugLog((L"race " + WidenAscii(id) + L" finished: " + WidenAscii(race.track)).c_str());
     auto payload = BuildApiPayload(race);
     if (!payload) {
-        DebugLog(L"API post skipped: no local player identified");
+        DebugLog(L"API post skipped: no local player identified -- kept in failed\\");
+        KeepUnpostedRecord(dirs, id, RaceToDict(race), race.replay_base64, "not posted: no local player identified");
+        return;
+    }
+    if (!allowApi) {
+        DebugLog(L"API post skipped: local player identity unconfirmed this race -- kept in failed\\");
+        KeepUnpostedRace(dirs, id, std::move(*payload), "not posted: local player identity unconfirmed this race");
         return;
     }
     // Tuning fields here are already 1-indexed. Logged before PostPayload()
@@ -147,32 +164,31 @@ void EmitRace(const RaceResult& race, const std::wstring& logPath, const ApiConf
                  .c_str());
     // ensure_ascii: player names can be UTF-8, which the wide log stream
     // can fail to convert (and then stop writing altogether). The replay
-    // (tens of KB of base64) is logged by size only.
+    // (up to megabytes of base64) is logged by size only.
     auto forLog = *payload;
     if (forLog.contains("replay")) forLog["replay"] = std::to_string(race.replay_base64.size()) + " base64 chars";
     DebugLog((L"API payload (full): " + WidenAscii(forLog.dump(-1, ' ', true))).c_str());
     if (!ApiConfigComplete(apiConfig)) {
         // Config incomplete (api-key.txt missing and/or remote
         // config.default.json unreachable this run) -- queue rather than
-        // drop. The queue file is drained on a later run's startup once
-        // config loads successfully (see RunPollLoop's backlog drain),
-        // so nothing racing during a config outage is lost.
+        // drop. pending\ is drained on a later run's startup once config
+        // loads successfully (see RunPollLoop's backlog drain), so nothing
+        // racing during a config outage is lost.
         DebugLog(L"API config incomplete this run: race queued for later delivery");
-        EnqueuePayload(queuePath, *payload, "queued: API config incomplete this run (api-key.txt and/or remote config unavailable)");
+        QueueRace(dirs, id, std::move(*payload),
+                  "not posted yet: API config incomplete this run (api-key.txt and/or remote config unavailable)");
         return;
     }
-    PostOrQueue(apiConfig, *payload, queuePath, deadPath);
+    PostOrQueue(apiConfig, std::move(*payload), id, dirs);
 }
 
 struct PollContext {
     uintptr_t base;
-    std::wstring logPath;
-    std::wstring queuePath;
-    std::wstring deadPath;
+    RaceDirs raceDirs;
     ApiConfig apiConfig;
 };
 
-// Attempts to drain pending_races.jsonl right now (a no-op if the queue is
+// Attempts to drain pending\ right now (a no-op if the queue is
 // empty or the config isn't complete this run) and reschedules the
 // periodic backoff retry based on the outcome. Called both right after a
 // race completes -- a fresh success/failure is as good a reason as any to
@@ -180,7 +196,7 @@ struct PollContext {
 // left of the backoff window -- and from the regular backoff timer below.
 void AttemptQueueFlush(const PollContext& ctx, WorkerLoopState& state) {
     if (!ApiConfigComplete(ctx.apiConfig)) return;
-    auto flushed = FlushQueue(ctx.apiConfig, ctx.queuePath, ctx.deadPath);
+    auto flushed = FlushQueue(ctx.apiConfig, ctx.raceDirs);
     state.queuePending = flushed.remaining;
     state.flushBackoffIdx = flushed.sent > 0
                                  ? 0
@@ -347,11 +363,7 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
 
             // race.players is final here (QUITs appended), so the replay's racers line up with results_roster
             if (auto replay = state.replay.Take(race.players, state.lapSplits)) {
-                auto gz = Gzip(replay->dump());
-                if (gz) race.replay_base64 = Base64(*gz);
-                DebugLog((L"replay: " + std::to_wstring((*replay)["t_ms"].size()) + L" samples, " +
-                          (gz ? std::to_wstring(gz->size()) + L" bytes gzipped" : std::wstring(L"gzip FAILED -- not sent")))
-                             .c_str());
+                race.replay_base64 = EncodeReplay(*replay);
             } else {
                 DebugLog(L"replay: none recorded for this race");
             }
@@ -365,7 +377,7 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
                 }
             }
 
-            EmitRace(race, ctx.logPath, ctx.apiConfig, ctx.queuePath, ctx.deadPath, identityTrusted);
+            EmitRace(race, ctx.apiConfig, ctx.raceDirs, identityTrusted);
             AttemptQueueFlush(ctx, state);
             state.emitGate.MarkEmitted(fingerprint);
             state.roster.Clear();
@@ -387,6 +399,12 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
 }
 
 void RunPollLoop(HMODULE hModule) {
+    // Everything the plugin writes lives in its data directory (see
+    // io/PluginPaths.h); an older version's files are moved in first, before
+    // anything -- the marker or debug log below -- writes there.
+    std::wstring dataDir = GetPluginDataDirectory(hModule);
+    MoveOldFiles(GetPluginDirectory(hModule), dataDir);
+
     auto base = FindModuleBase(L"Wreckfest_x64.exe");
     AppendMarker(hModule, base ? L"worker thread started, module base resolved"
                                : L"worker thread started, module base NOT FOUND -- exiting");
@@ -394,20 +412,18 @@ void RunPollLoop(HMODULE hModule) {
 
     PollContext ctx;
     ctx.base = *base;
-    ctx.logPath = PluginFilePath(hModule, L"race_log.jsonl");
-    ctx.queuePath = PluginFilePath(hModule, L"pending_races.jsonl");
-    ctx.deadPath = PluginFilePath(hModule, L"failed_races.jsonl");
+    ctx.raceDirs = RaceDirsUnder(dataDir);
 
     // Opt-in diagnostics: a `debug.txt` marker file dropped next to the .asi
-    // (same directory as the files above) turns on verbose logging to
-    // debug_log.txt for this session -- see README's troubleshooting
-    // section. DebugLog() calls everywhere else stay no-ops otherwise.
+    // turns on verbose logging to wreckfest_telemetry\debug_log.txt for this
+    // session -- see README's troubleshooting section. DebugLog() calls
+    // everywhere else stay no-ops otherwise.
     // kAlwaysDebugLog skips the marker check, for diagnostic builds handed
     // to a player investigating a problem.
     std::wstring debugMarker = PluginFilePath(hModule, L"debug.txt");
     bool markerFound = !debugMarker.empty() && GetFileAttributesW(debugMarker.c_str()) != INVALID_FILE_ATTRIBUTES;
     if (kAlwaysDebugLog || markerFound) {
-        InitDebugLog(PluginFilePath(hModule, L"debug_log.txt"));
+        InitDebugLog(PluginDataPath(hModule, L"debug_log.txt"));
         DebugLog(markerFound ? L"debug logging enabled (debug.txt marker found)"
                              : L"debug logging enabled (always on in this build)");
         DebugLog((L"plugin version " + WidenAscii(kPluginVersion) + L", built " + WidenAscii(__DATE__ " " __TIME__))
@@ -424,12 +440,15 @@ void RunPollLoop(HMODULE hModule) {
                  L"-- races will be queued and sent on a future run once config loads");
     }
 
+    ConvertOldQueueFiles(dataDir, ctx.raceDirs);
+    TidyRaceDirs(ctx.raceDirs);
+
     WorkerLoopState state;
     // Drain any backlog left over from an offline session before doing
     // anything else -- the common case is "was offline last session,
     // online now".
-    if (ApiConfigComplete(ctx.apiConfig) && !ReadQueue(ctx.queuePath).empty()) {
-        state.queuePending = FlushQueue(ctx.apiConfig, ctx.queuePath, ctx.deadPath).remaining;
+    if (ApiConfigComplete(ctx.apiConfig) && !ListRaceIds(ctx.raceDirs.pending).empty()) {
+        state.queuePending = FlushQueue(ctx.apiConfig, ctx.raceDirs).remaining;
     }
     state.nextFlushAt = SecondsFromNow(kFlushBackoffSeconds[0]);
 

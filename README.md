@@ -2,7 +2,7 @@
 
 Auto-loading ASI plugin that reads your Wreckfest race results live, straight out of the game's own memory, and prints/logs/POSTs each completed race automatically.  This is meant to be paired with the [Wreckfest Race Log](https://wfracelog.com/) site to automatically log and track your races.
 
-It reads full race results, car/track/tuning/assist-settings/weight data, and lap splits directly from the game's own memory, logs every finished race to `race_log.jsonl`, and optionally posts results to [Wreckfest Race Log](https://wfracelog.com/), with an offline retry queue.
+It reads full race results, car/track/tuning/assist-settings/weight data, and lap splits directly from the game's own memory, posts each finished race to [Wreckfest Race Log](https://wfracelog.com/), retrying any that couldn't be sent, and keeps a local copy of recent races.
 
 ## Installation
 
@@ -18,7 +18,7 @@ Your `api-key.txt` is left alone.
 ## Troubleshooting
 
 1. Create an empty file named `debug.txt` in the `scripts/` folder (next to the `.asi`).
-1. Send us `scripts/debug_log.txt` (e.g. attach it to a
+1. Send us `scripts/wreckfest_telemetry/debug_log.txt` (e.g. attach it to a
    [GitHub issue](https://github.com/ampp33/wreckfest-telemetry-asi/issues)) -- it logs useful diagnostic info to help us debug your issues
 
 Delete `debug.txt` afterwards to turn logging back off.
@@ -60,5 +60,21 @@ cmake --build build
 
 ### Appendix
 
-`race_log.jsonl`, `api-key.txt`, and the offline retry queue (`pending_races.jsonl`,
-`failed_races.jsonl`) all live next to the `.asi`, i.e. in `<Wreckfest install>/scripts/`.
+The files you provide (`api-key.txt`, and `debug.txt` when troubleshooting) go next to the `.asi`, i.e. in
+`<Wreckfest install>/scripts/`. Everything the plugin writes goes in `scripts/wreckfest_telemetry/`:
+
+| Path | What's in it |
+|---|---|
+| `pending/` | Races not on the site yet, waiting to be sent or retried (on a backoff, and at every game start). Never trimmed. |
+| `failed/` | Races the site rejected, or that weren't posted because the plugin couldn't confirm which racer was you. The newest 20 are kept, with their replays. |
+| `uploaded/` | Races the site accepted, as sent, without their replays (those are on the site). The newest 100 are kept. |
+| `debug_log.txt`, `asi_loaded.txt` | Diagnostics (see Troubleshooting). |
+
+Each race is `<id>-race.json` plus, if it was recorded, `<id>-replay.json` (the replay, gzipped and
+base64-encoded). The id is when the race was captured, in epoch milliseconds, so files sort oldest first
+with each replay beside its race. It's only used locally and is never sent to the site.
+
+Upgrading from a version that wrote its files next to the `.asi`: on its first start the plugin moves them
+into `wreckfest_telemetry/`, and converts any races still queued in `pending_races.jsonl` /
+`failed_races.jsonl` into race files. `race_log.jsonl` is no longer written; an existing one is moved in
+and left as it is.

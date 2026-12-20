@@ -52,11 +52,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
         src/race/RaceEmitGate.cpp
         src/race/RaceRoster.cpp
         src/race/GameMode.cpp
-        src/io/JsonlLog.cpp
+        src/io/RaceJson.cpp
         src/io/Config.cpp
         src/io/Queue.cpp
+        src/io/RaceStore.cpp
+        src/io/Upgrade.cpp
         src/io/AtomicFile.cpp
-        src/io/LogTrim.cpp
         src/net/HttpClient.cpp
         src/net/SupabaseClient.cpp
         src/replay/ReplayRecorder.cpp

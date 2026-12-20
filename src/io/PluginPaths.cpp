@@ -24,4 +24,14 @@ std::wstring PluginFilePath(HMODULE hModule, const wchar_t* fileName) {
     return dir + L"\\" + fileName;
 }
 
+std::wstring GetPluginDataDirectory(HMODULE hModule) { return PluginFilePath(hModule, L"wreckfest_telemetry"); }
+
+std::wstring PluginDataPath(HMODULE hModule, const wchar_t* fileName) {
+    std::wstring dir = GetPluginDataDirectory(hModule);
+    if (dir.empty()) {
+        return L"";
+    }
+    return dir + L"\\" + fileName;
+}
+
 }  // namespace wreckfest_telemetry

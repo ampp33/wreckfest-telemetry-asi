@@ -1,9 +1,14 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 #include <string>
 
 namespace wreckfest_telemetry {
+
+// The most gzipped replay the API takes (insert_race_with_api_key_wf1 rejects the whole race over it).
+// A bigger replay is left off so the race itself still gets in.
+inline constexpr size_t kMaxReplayGzipBytes = 10 * 1024 * 1024;
 
 // gzip (RFC 1952) of `data`, best compression; nullopt if compression fails.
 // gzip rather than zlib: the site's storage serves the file with

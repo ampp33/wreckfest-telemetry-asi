@@ -9,7 +9,6 @@
 #include <string>
 #include <vector>
 
-#include "io/LogTrim.h"
 #include "lz4.h"
 #include "race/GameMode.h"
 #include "race/RaceEmitGate.h"
@@ -303,21 +302,6 @@ void TestEngineStats() {
               R"({"power_hp":249,"power_rpm":6000,"torque_nm":314,"torque_rpm":4800,"weight_kg":1524})",
           "StatsToJson: every field");
     Check(wreckfest_telemetry::StatsToJson({}).empty(), "StatsToJson: unresolved, empty object");
-}
-
-void TestTrimToLastLines() {
-    using wreckfest_telemetry::TrimToLastLines;
-    auto lines = [](int from, int to) {
-        std::string s;
-        for (int i = from; i <= to; ++i) s += "{\"race\":" + std::to_string(i) + "}\n";
-        return s;
-    };
-    Check(!TrimToLastLines("", 3, 1), "TrimToLastLines: empty file untouched");
-    Check(!TrimToLastLines(lines(1, 4), 3, 1), "TrimToLastLines: within slack, untouched");
-    Check(TrimToLastLines(lines(1, 5), 3, 1) == lines(3, 5), "TrimToLastLines: past slack, keeps the newest");
-    Check(TrimToLastLines(lines(1, 4) + "{\"race\":5", 3, 1) == lines(3, 4) + "{\"race\":5",
-          "TrimToLastLines: unterminated last line counts and is kept");
-    Check(TrimToLastLines(lines(1, 3), 0, 0) == "", "TrimToLastLines: zero max drops everything");
 }
 
 // Replays a tick sequence through a fresh gate (emitting on kEmit, as the
@@ -856,7 +840,6 @@ int main() {
     TestPartsFromPartPaths();
     TestPartsToJson();
     TestEngineStats();
-    TestTrimToLastLines();
     TestRaceEmitGate();
     TestGameMode();
     TestRaceRoster();

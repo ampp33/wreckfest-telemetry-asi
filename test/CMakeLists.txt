@@ -17,7 +17,6 @@ set(PURE_LOGIC_SOURCES
     ${CMAKE_SOURCE_DIR}/src/tuning/CarParts.cpp
     ${CMAKE_SOURCE_DIR}/src/tuning/TuningDisplay.cpp
     ${CMAKE_SOURCE_DIR}/src/strings/Utf8.cpp
-    ${CMAKE_SOURCE_DIR}/src/io/LogTrim.cpp
     ${CMAKE_SOURCE_DIR}/src/race/RaceEmitGate.cpp
     ${CMAKE_SOURCE_DIR}/src/race/RaceRoster.cpp
     ${CMAKE_SOURCE_DIR}/src/race/GameMode.cpp
@@ -42,3 +41,15 @@ add_executable(cars5_tuning_test cars5_tuning_test.cpp ${PURE_LOGIC_SOURCES})
 target_compile_features(cars5_tuning_test PRIVATE cxx_std_20)
 target_include_directories(cars5_tuning_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_include_directories(cars5_tuning_test SYSTEM PRIVATE ${DEPS_DIR})
+
+# The race folders (store, send/retry, upgrade from the old layout) against
+# a temp folder, with the HTTP post and AtomicWriteFile faked in the test.
+add_executable(queue_tests queue_tests.cpp native_stubs.cpp
+    ${CMAKE_SOURCE_DIR}/src/io/Queue.cpp
+    ${CMAKE_SOURCE_DIR}/src/io/RaceStore.cpp
+    ${CMAKE_SOURCE_DIR}/src/io/Upgrade.cpp
+)
+target_compile_features(queue_tests PRIVATE cxx_std_20)
+target_include_directories(queue_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_include_directories(queue_tests SYSTEM PRIVATE ${DEPS_DIR})
+add_test(NAME queue_tests COMMAND queue_tests)

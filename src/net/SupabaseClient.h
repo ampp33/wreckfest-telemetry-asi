@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 
 #include "io/Config.h"
@@ -25,7 +26,19 @@ struct PostResult {
 // non-JSON/non-object body is treated as retryable (proxy/captive-portal
 // misbehavior, not a real rejection). A malformed supabase_url is treated
 // as not retryable -- retrying won't fix it. Never throws.
+//
+// timeoutSeconds is for a small body; PostPayload adds time for a bigger
+// one (see UploadTimeoutSeconds), so a race with a large replay isn't cut
+// off mid-upload on a slow connection -- and then again on every retry.
 PostResult PostPayload(const ApiConfig& config, nlohmann::json payload, double timeoutSeconds = 10.0);
+
+// Upload speed the timeout allows for: 256 KB/s (about 2 Mbit/s), so a
+// 10 MB replay (~13 MB as base64) gets ~53 s on top of the base timeout.
+inline constexpr double kMinUploadBytesPerSecond = 256.0 * 1024.0;
+
+inline double UploadTimeoutSeconds(double baseSeconds, size_t bodyBytes) {
+    return baseSeconds + static_cast<double>(bodyBytes) / kMinUploadBytesPerSecond;
+}
 
 // Tells the backend the game is running (shown as "online now" on the
 // site). Sends nothing but the api_key -- no server or game state -- to
