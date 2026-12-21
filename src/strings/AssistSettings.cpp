@@ -1,6 +1,7 @@
 #include "strings/AssistSettings.h"
 
 #include <array>
+#include <cmath>
 #include <set>
 
 #include "debug/DebugLog.h"
@@ -43,8 +44,8 @@ std::map<std::string, std::string> ReadAssistSettings(uintptr_t tableBase) {
     return AssistsAt(*obj);
 }
 
-std::map<int, std::map<std::string, std::string>> ReadAssistsBySlot(uintptr_t moduleBase, uintptr_t tableBase) {
-    std::map<int, std::map<std::string, std::string>> bySlot;
+std::map<int, RacerSimInfo> ReadRacersBySlot(uintptr_t moduleBase, uintptr_t tableBase) {
+    std::map<int, RacerSimInfo> bySlot;
     std::set<int> duplicated;
     if (moduleBase == 0 || tableBase == 0) return bySlot;
     for (int i = 0; i < RACE_SIM_ARRAY_LEN; ++i) {
@@ -63,12 +64,18 @@ std::map<int, std::map<std::string, std::string>> ReadAssistsBySlot(uintptr_t mo
         }
         if (parsed->ai) continue;
         auto obj = ReadU64(*record + RECORD_ASSISTS_OFF);
-        auto assists = obj && *obj >= 0x10000 ? AssistsAt(*obj) : std::map<std::string, std::string>{};
+        RacerSimInfo info;
+        info.assists = obj && *obj >= 0x10000 ? AssistsAt(*obj) : std::map<std::string, std::string>{};
+        auto weight = ReadF32(*sim + SIM_WEIGHT_OFF);
+        if (weight && std::isfinite(*weight)) {
+            info.weight_kg = static_cast<int>(std::lround(*weight));
+        }
         DebugLog((L"assists: sim[" + std::to_wstring(i) + L"] -> '" + WidenAscii(*name) + L"' -> " +
-                  std::to_wstring(assists.size()) + L" of 4 resolved")
+                  std::to_wstring(info.assists.size()) + L" of 4 resolved, weight " +
+                  (weight ? std::to_wstring(*weight) : L"unreadable"))
                      .c_str());
-        if (assists.empty()) continue;
-        if (!bySlot.emplace(parsed->slot, std::move(assists)).second) duplicated.insert(parsed->slot);
+        if (info.assists.empty() && !info.weight_kg) continue;
+        if (!bySlot.emplace(parsed->slot, std::move(info)).second) duplicated.insert(parsed->slot);
     }
     for (int slot : duplicated) {
         DebugLog((L"assists: slot " + std::to_wstring(slot) + L" read from more than one car -- dropped").c_str());

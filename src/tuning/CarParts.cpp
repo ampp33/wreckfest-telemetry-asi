@@ -1,12 +1,14 @@
 #include "tuning/CarParts.h"
 
+#include <cmath>
+
 #include "strings/Utf8.h"
 
 namespace wreckfest_telemetry {
 
 namespace {
 
-enum class SlotKind { Engine, EnginePart, Armor };
+enum class SlotKind { Engine, EnginePart, Armor, Wheel };
 
 struct Slot {
     const char* ext;
@@ -31,6 +33,8 @@ constexpr Slot kSlots[] = {
     {"vrol", "roll_cage", SlotKind::Armor},
     {"vpsp", "side_protector", SlotKind::Armor},
     {"vewb", "window_bars", SlotKind::Armor},
+    {"vtif", "front_wheels", SlotKind::Wheel},  // part/tires/<set>_front<n>.vtif
+    {"vtir", "rear_wheels", SlotKind::Wheel},
 };
 
 const Slot* SlotForExtension(const std::string& ext) {
@@ -59,7 +63,7 @@ std::optional<std::string> EngineTier(const std::string& stem) {
 }
 
 CarParts PartsFromPartPaths(const std::vector<std::string>& paths, const std::string& codename,
-                            const ArmorLookup& lookupArmor) {
+                            const ArmorLookup& lookupArmor, const WheelLookup& lookupWheel) {
     CarParts parts;
     // Some entries carry a per-spawn "vehicle/NN/<codename>_<id>/" prefix
     // ahead of "data/...", so match the directory anywhere in the path.
@@ -89,6 +93,11 @@ CarParts PartsFromPartPaths(const std::vector<std::string>& paths, const std::st
                     parts.armor[slot->key] = std::move(part);
                 }
                 break;
+            case SlotKind::Wheel:
+                if (!parts.visual.count(slot->key)) {
+                    parts.visual[slot->key] =lookupWheel ? lookupWheel(path) : std::nullopt;
+                }
+                break;
         }
     }
     return parts;
@@ -109,6 +118,40 @@ nlohmann::json PartsToJson(const CarParts& parts) {
                            {"weight_kg", part.weight_kg ? nlohmann::json(*part.weight_kg) : nlohmann::json(nullptr)}};
         }
         d["armor"] = armor;
+    }
+    if (!parts.visual.empty()) {
+        nlohmann::json visual = nlohmann::json::object();
+        for (const auto& [slot, name] : parts.visual) {
+            visual[slot] = name ? nlohmann::json(SanitizeUtf8(*name)) : nlohmann::json(nullptr);
+        }
+        d["visual"] = visual;
+    }
+    if (auto stats = StatsToJson(parts.stats); !stats.empty()) d["stats"] = stats;
+    return d;
+}
+
+CarStats EngineStats(const std::array<float, 4>& raw) {
+    // Only NaN/inf is refused: converting it to int is undefined behavior.
+    for (float v : raw) {
+        if (!std::isfinite(v)) return {};
+    }
+    auto [powerRpm, watts, torqueRpm, torqueNm] = raw;
+    CarStats stats;
+    // Mechanical hp, the panel's unit. Can read 1 hp under the panel, whose own peak is a little higher
+    // (186.13 kW = 250 hp beside this part's 185.86 kW = 249 hp).
+    stats.power_hp = static_cast<int>(std::lround(watts / 745.7f));
+    stats.power_rpm = static_cast<int>(std::lround(powerRpm));
+    stats.torque_nm = static_cast<int>(torqueNm);  // truncated, like the panel: 314.688 shows as 314
+    stats.torque_rpm = static_cast<int>(std::lround(torqueRpm));
+    return stats;
+}
+
+nlohmann::json StatsToJson(const CarStats& stats) {
+    nlohmann::json d = nlohmann::json::object();
+    for (const auto& [key, value] : {std::pair{"power_hp", stats.power_hp}, {"power_rpm", stats.power_rpm},
+                                     {"torque_nm", stats.torque_nm}, {"torque_rpm", stats.torque_rpm},
+                                     {"weight_kg", stats.weight_kg}}) {
+        if (value) d[key] = *value;
     }
     return d;
 }

@@ -40,10 +40,9 @@ struct PlayerResult {
     // than guessed.
     std::optional<bool> ai;
     // This racer's driving assists (same labels as RaceResult::assists),
-    // read per car -- see ReadAssistsBySlot. Empty for AI players and
+    // read per car -- see ReadRacersBySlot. Empty for AI players and
     // unresolved cars, left out of the output.
-    std::map<std::string, std::string> assists;
-    // Quit before results settled -- the game wipes their slot, so this
+    std::map<std::string, std::string> assists;    // Quit before results settled -- the game wipes their slot, so this
     // entry is their last-seen state kept by RaceRoster. Also counts as DNF.
     bool quit = false;
 

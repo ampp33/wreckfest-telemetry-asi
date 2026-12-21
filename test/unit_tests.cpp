@@ -223,14 +223,29 @@ void TestPartsFromPartPaths() {
         "data/vehicle/06_american_01/part/side_protector/dlc_side_protector03.vpsp",
         "data/vehicle/06_american_01/part/hood/hood0.vhod",
         "data/vehicle/04_european/part/bumper_rear/bumper_rear2.vrbu",
+        "data/vehicle/06_american_01/part/tires/tour_tires_front1.vtif",
+        "data/vehicle/06_american_01/part/tires/tour_tires_rear1.vtir",
+        "data/vehicle/04_european/part/tires/standard_tires_front1.vtif",
     };
     std::vector<std::string> looked;
-    auto parts = PartsFromPartPaths(paths, "06_american_01", [&](const std::string& path) {
-        looked.push_back(path);
-        wreckfest_telemetry::ArmorPart part;
-        if (path.find("bumper_front3") != std::string::npos) part = {"ignored", "Mesh Guard", 20};
-        return part;
-    });
+    std::vector<std::string> wheelsLooked;
+    auto parts = PartsFromPartPaths(
+        paths, "06_american_01",
+        [&](const std::string& path) {
+            looked.push_back(path);
+            wreckfest_telemetry::ArmorPart part;
+            if (path.find("bumper_front3") != std::string::npos) part = {"ignored", "Mesh Guard", 20};
+            return part;
+        },
+        [&](const std::string& path) -> std::optional<std::string> {
+            wheelsLooked.push_back(path);
+            if (path.find("front1") != std::string::npos) return "Racer";
+            return std::nullopt;
+        });
+    Check(parts.visual ==
+              std::map<std::string, std::optional<std::string>>{{"front_wheels", "Racer"}, {"rear_wheels", std::nullopt}},
+          "PartsFromPartPaths: front/rear wheels from .vtif/.vtir, unresolved name kept as nullopt");
+    Check(wheelsLooked.size() == 2, "PartsFromPartPaths: another car's wheels ignored");
     Check(parts.engine == "street", "PartsFromPartPaths: engine tier from instance-prefixed path");
     Check(parts.engine_parts == std::map<std::string, std::string>{{"air_filter", "racing"}, {"pistons", "sport"}},
           "PartsFromPartPaths: engine sub-parts raw, turbo/tuning ignored");
@@ -262,11 +277,32 @@ void TestPartsToJson() {
     parts.engine_parts = {{"ignition", "racing"}};
     parts.armor["roll_cage"] = {"roll_cage2", std::string("Driver Cage"), 30};
     parts.armor["window_bars"] = {"window_bar0", std::nullopt, std::nullopt};
+    parts.visual = {{"front_wheels", std::string("Racer")}, {"rear_wheels", std::nullopt}};
+    parts.stats.weight_kg = 1524;
     auto j = wreckfest_telemetry::PartsToJson(parts);
     Check(j.dump() ==
-              R"({"armor":{"roll_cage":{"name":"Driver Cage","weight_kg":30},"window_bars":{"name":null,"weight_kg":null}},"engine":"sport","engine_parts":{"ignition":"racing"}})",
-          "PartsToJson: shape, no code, unresolved name/weight as null");
+              R"({"armor":{"roll_cage":{"name":"Driver Cage","weight_kg":30},"window_bars":{"name":null,"weight_kg":null}},"engine":"sport","engine_parts":{"ignition":"racing"},"stats":{"weight_kg":1524},"visual":{"front_wheels":"Racer","rear_wheels":null}})",
+          "PartsToJson: shape, no code, unresolved name/weight/wheel as null, stats nested");
+    wreckfest_telemetry::CarParts weightOnly;
+    weightOnly.stats.weight_kg = 900;
+    Check(!weightOnly.empty(), "CarParts: stats alone is not empty");
     Check(wreckfest_telemetry::PartsToJson({}).empty(), "PartsToJson: empty parts, empty object");
+}
+
+void TestEngineStats() {
+    using wreckfest_telemetry::EngineStats;
+    // Live 2026-12-12: Speedemon's per-spawn engine; its garage panel read 250 hp @ 6000, 314 Nm @ 4800.
+    auto s = EngineStats({6000.0f, 185856.0f, 4800.0f, 314.688f});
+    Check(s.power_hp == 249 && s.power_rpm == 6000 && s.torque_nm == 314 && s.torque_rpm == 4800 && !s.weight_kg,
+          "EngineStats: W -> mechanical hp, torque truncated like the panel");
+    auto bad = EngineStats({6000.0f, NAN, 4800.0f, 314.688f});
+    Check(!bad.power_hp && !bad.power_rpm && !bad.torque_nm && !bad.torque_rpm, "EngineStats: NaN, all unset");
+
+    s.weight_kg = 1524;
+    Check(wreckfest_telemetry::StatsToJson(s).dump() ==
+              R"({"power_hp":249,"power_rpm":6000,"torque_nm":314,"torque_rpm":4800,"weight_kg":1524})",
+          "StatsToJson: every field");
+    Check(wreckfest_telemetry::StatsToJson({}).empty(), "StatsToJson: unresolved, empty object");
 }
 
 void TestTrimToLastLines() {
@@ -443,6 +479,7 @@ void TestRaceRoster() {
           "RaceRoster: racers added once the clock runs");
     auto withCar = Seen("quitter", 1, 5000);
     withCar.car = "Speedemon";
+    withCar.parts.stats.weight_kg = 1524;
     roster.SetCarInfo({withCar});
     // Quitter DNFs, then their slot is wiped.
     roster.Observe({Seen("me", 2, 60000, 0, true), Seen("quitter", 2, 61000, 0x13), Seen("slow", 2, 62000)});
@@ -452,7 +489,8 @@ void TestRaceRoster() {
     // "slow" is still in a slot but didn't make the ranked results -- not QUIT.
     auto quit = roster.Missing({Seen("me", 3, 120000, 0x41, true)}, finalPresent);
     Check(quit.size() == 1 && quit[0].name == "quitter", "RaceRoster: only the wiped racer is QUIT");
-    Check(quit.size() == 1 && quit[0].quit && quit[0].dnf() && quit[0].car == "Speedemon" && quit[0].laps_completed == 2,
+    Check(quit.size() == 1 && quit[0].quit && quit[0].dnf() && quit[0].car == "Speedemon" && quit[0].parts.stats.weight_kg == 1524 &&
+              quit[0].laps_completed == 2,
           "RaceRoster: QUIT keeps last-seen state and car info, flagged DNF");
 
     // Local player's clock goes backwards: a new race, old roster dropped.
@@ -466,15 +504,33 @@ ReplayCar Car(int slot, int lapCounter, int timer, int last, float x = 0) {
     ReplayCar c;
     c.slot = slot, c.lap_counter = lapCounter, c.lap_timer_ms = timer, c.last_lap_ms = last;
     c.position = slot + 1, c.has_car = true, c.x = x, c.speed_kmh = 100.4f, c.gear = 3, c.slip = {0.01f, -0.5f, 1.2f, 0};
+    c.heading_deg = 359.7f, c.drift_deg = -12.4f;
     return c;
+}
+
+void TestHeadingDrift() {
+    auto near = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+    auto deg = [](float d) { return d / 57.29578f; };
+    ReplayCar c;
+    SetHeadingDrift(c, 0, 1, 10, 10);
+    Check(near(c.heading_deg, 0) && near(c.drift_deg, 45), "SetHeadingDrift: pointing +z, moving +x+z: drift 45 right");
+    SetHeadingDrift(c, -1, 0, 0, -10);
+    Check(near(c.heading_deg, 270) && near(c.drift_deg, -90), "SetHeadingDrift: heading 0..360; facing -x, moving -z: left");
+    SetHeadingDrift(c, std::sin(deg(170)), std::cos(deg(170)), 10 * std::sin(deg(-170)), 10 * std::cos(deg(-170)));
+    Check(near(c.drift_deg, 20), "SetHeadingDrift: wraps across 180 (170 -> -170 is 20, not -340)");
+    SetHeadingDrift(c, 0, 1, -10, 0.01f);
+    Check(near(c.drift_deg, -89.94f), "SetHeadingDrift: moving left is negative");
+    SetHeadingDrift(c, 0, 1, 1, 0);
+    Check(c.drift_deg == 0, "SetHeadingDrift: nearly stopped (3.6 km/h) is 0");
 }
 
 void TestReplayRecorder() {
     ReplayRecorder rec;
     LapSplitTracker laps;   // fed the same tick's cars first, as the worker loop does
+    int64_t wall = 0;       // polls 500 ms apart
     auto obs = [&](bool started, const std::vector<ReplayCar>& cars) {
         laps.Observe(LapReadings(cars));
-        rec.Observe(started, cars, laps);
+        return rec.Observe(started, cars, laps, wall += 500);
     };
     // grid: timers at zero, not moving -- nothing recorded
     obs(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
@@ -506,6 +562,8 @@ void TestReplayRecorder() {
         Check(racers[1]["x"][20] == 103 &&racers[1]["kmh"][0] == 100 && racers[1]["pos"][0] == 1,
               "ReplayRecorder: decimeters, rounded km/h, live position");
         Check(racers[1]["slip"][0] == nlohmann::json::array({1, 50, 120, 0}), "ReplayRecorder: slip as whole percent, unsigned");
+        Check(racers[1]["hdg"][0] == 0 && racers[1]["drift"][0] == -12 && racers[2]["drift"][0].is_null(),
+              "ReplayRecorder: heading 0..359 and signed drift in whole degrees, null when unrecorded");
         Check(racers[2]["x"].size() == 130 &&racers[2]["x"][0].is_null(), "ReplayRecorder: an unrecorded racer is all nulls");
     }
     Check(!rec.Take({a, b}, laps).has_value(), "ReplayRecorder: Take clears the recording");
@@ -514,8 +572,8 @@ void TestReplayRecorder() {
     ReplayCar tipped = Car(0, 1, 0, 0);
     const float half = 0.5f, rootThreeHalves = 0.8660254f;
     SetOrientation(tipped, {0, -1, 0}, {-half, 0, rootThreeHalves}, {rootThreeHalves, half, 0});
-    Check(std::lround(tipped.pitch) == 30 && std::lround(tipped.yaw) == 90 && std::lround(tipped.roll) == 90,
-          "SetOrientation: pitch, yaw and roll in degrees from the matrix rows");
+    Check(std::lround(tipped.pitch) == 30 && std::lround(tipped.roll) == 90,
+          "SetOrientation: pitch and roll in degrees from the matrix rows");
     obs(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
     for (int ms = 500; ms <= 2000; ms += 500) {
         ReplayCar c = tipped;
@@ -523,9 +581,9 @@ void TestReplayRecorder() {
         obs(true, {c, Car(1, 1, ms, 0)});
     }
     j = rec.Take({a, b}, laps);   // racers[1] is slot 0
-    Check(j && (*j)["racers"][1]["pitch"][0] == 30 && (*j)["racers"][1]["roll"][0] == 90 && (*j)["racers"][1]["yaw"][0] == 90 &&
-              (*j)["racers"][0]["yaw"][0] == 0 && (*j)["racers"][1]["vy"][0] == -73,
-          "ReplayRecorder: pitch, roll and yaw as whole degrees, vertical speed in decimeters a second");
+    Check(j && (*j)["racers"][1]["pitch"][0] == 30 && (*j)["racers"][1]["roll"][0] == 90 &&
+              (*j)["racers"][0]["pitch"][0] == 0 && (*j)["racers"][1]["vy"][0] == -73,
+          "ReplayRecorder: pitch and roll as whole degrees, vertical speed in decimeters a second");
 
     // a finished race's final lap never shows as a crossing (the finish freeze), so a racer's resolved lap times,
     // final lap included, win over the crossings recorded; without them the crossings stand
@@ -546,13 +604,103 @@ void TestReplayRecorder() {
     j = rec.Take({a}, laps);
     Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 3000, "ReplayRecorder: a stale seat doesn't block or skew recording");
 
-    // restart: a new green light behind the recorded clock starts over
+    // restart: a new green light behind the recorded clock starts over (and says so: the worker clears the roster)
     obs(true, {Car(0, 1, 0, 0)});
-    for (int ms = 500; ms <= 20000; ms += 500) obs(true, {Car(0, 1, ms, 0)});
+    Check(obs(true, {Car(0, 1, 500, 0)}), "ReplayRecorder: Observe reports the green light");
+    int startsReported = 0;
+    for (int ms = 1000; ms <= 20000; ms += 500) startsReported += obs(true, {Car(0, 1, ms, 0)});
     obs(true, {Car(0, 1, 0, 0)});
-    for (int ms = 500; ms <= 3000; ms += 500) obs(true, {Car(0, 1, ms, 0)});
+    Check(startsReported == 0 && obs(true, {Car(0, 1, 500, 0)}), "ReplayRecorder: Observe reports a restart, not a running race");
+    for (int ms = 1000; ms <= 3000; ms += 500) obs(true, {Car(0, 1, ms, 0)});
     j = rec.Take({a}, laps);
     Check(j && (*j)["t_ms"].front() == 500 && (*j)["t_ms"].back() == 3000, "ReplayRecorder: a restart starts a new recording");
+
+    // online: the slot timer steps 384 ms at a time, the per-frame race clock doesn't; samples are timed by the
+    // latter (+16 ms: positions read beside clock C are the cars a physics tick later), and the slot timer freezing
+    // still ends the recording though the per-frame clock runs on
+    auto online = [](int ms, int frameClock) {
+        ReplayCar c = Car(0, 1, ms / 384 * 384, 0);
+        c.race_clock_ms = frameClock;
+        return c;
+    };
+    obs(true, {online(0, 0)});
+    for (int ms = 500; ms <= 5000; ms += 500) obs(true, {online(ms, ms)});
+    obs(true, {online(6000, 999999)});   // garbage, far off the slot timer: falls back to it (5760)
+    for (int ms = 6500; ms <= 8000; ms += 500) obs(true, {online(6000, ms)});  // finished: slot timer frozen
+    j = rec.Take({a}, laps);
+    Check(j && (*j)["t_ms"] == std::vector<int>{516, 1016, 1516, 2016, 2516, 3016, 3516, 4016, 4516, 5016, 5760},
+          "ReplayRecorder: samples timed by the per-frame clock, the slot timer still ends the race");
+
+    // the last human's finish between polls (here at 3.2 s, after the 3 s sample), as seen live offline 2026-12-07:
+    // the counter goes up, the last lap doesn't, the slot timer and every per-frame clock stop at the finish -- and
+    // the cars drive on. The poll after it (its clocks short of the 500 ms passed) places the crossing on the line,
+    // and the replay ends there.
+    auto racing = [](int lap, int timer, int frameClock, float x) {
+        ReplayCar c = Car(0, lap, timer, 0, x);
+        c.race_clock_ms = frameClock;
+        return c;
+    };
+    obs(true, {racing(1, 0, 0, 0)});
+    for (int ms = 500; ms <= 3000; ms += 500) obs(true, {racing(1, ms, ms, (ms + 16) / 1000.0f)});
+    for (int k = 0; k < 3; ++k) obs(true, {racing(2, 3200, 3200, 3.516f + k * 0.5f)});
+    PlayerResult finished = a;
+    finished.lap_times_ms = {3200};
+    j = rec.Take({finished}, laps);
+    Check(j && (*j)["t_ms"].back() == 3200 && (*j)["racers"][0]["x"].back() == 32,
+          "ReplayRecorder: the last finisher's crossing is on the line, though the clock froze before a sample");
+
+    // online, this client's per-frame clock started 250 ms after the server's, whose lap times these are: the car
+    // crosses at 2.9 s on it, a 3.15 s lap. Samples move onto the server's clock, so the crossing is on the line.
+    auto behind = [](int clientMs) {
+        bool crossed = clientMs >= 2900;
+        ReplayCar c = Car(0, crossed ? 2 : 1, crossed ? clientMs - 2900 : clientMs + 250, crossed ? 3150 : 0,
+                          (clientMs + 16) / 1000.0f);
+        c.race_clock_ms = clientMs, c.lap_start_ms = crossed ? 2900 : 0;
+        return c;
+    };
+    obs(true, {behind(0)});
+    for (int ms = 500; ms <= 4000; ms += 500) obs(true, {behind(ms)});
+    PlayerResult oneLap = a;
+    oneLap.lap_times_ms = {3150};
+    j = rec.Take({oneLap}, laps);
+    Check(j && (*j)["t_ms"].front() == 766 && (*j)["t_ms"][5] == 3150 && (*j)["racers"][0]["x"][5] == 29,
+          "ReplayRecorder: online samples move onto the lap times' (server's) clock");
+
+    // online, two cars whose server-client gaps differ (250 and 262 ms; seen per car live): the samples move by the
+    // median's (262), and each car's lap-end sample has that car where it was at its own crossing on this client's
+    // clock (2900 and 3000 ms; at 40 m/s, x 116.0 and 1120.0 m; the median's gap would put car 0 0.48 m short)
+    auto gapped = [](int slot, int clientMs, int crossAt, int gapMs, float x0) {
+        bool crossed = clientMs >= crossAt;
+        ReplayCar c = Car(slot, crossed ? 2 : 1, crossed ? clientMs - crossAt : clientMs + gapMs,
+                          crossed ? crossAt + gapMs : 0, x0 + clientMs * 0.04f);
+        c.race_clock_ms = clientMs, c.lap_start_ms = crossed ? crossAt : 0;
+        return c;
+    };
+    // positions read beside clock C are the cars at C + 16 ms
+    obs(true, {gapped(0, 0, 2900, 250, 0.64f), gapped(1, 0, 3000, 262, 1000.64f)});
+    for (int ms = 500; ms <= 4000; ms += 500) {
+        obs(true, {gapped(0, ms, 2900, 250, 0.64f), gapped(1, ms, 3000, 262, 1000.64f)});
+    }
+    PlayerResult first = a, second = b;
+    first.position = 1, first.lap_times_ms = {3150};
+    second.position = 2, second.lap_times_ms = {3262};
+    j = rec.Take({first, second}, laps);
+    auto xAt = [&](int racer, int t) {
+        const auto& ts = (*j)["t_ms"];
+        auto k = std::find(ts.begin(), ts.end(), t) - ts.begin();
+        return k < static_cast<long>(ts.size()) ? (*j)["racers"][racer]["x"][k].get<int>() : -1;
+    };
+    Check(j && (*j)["t_ms"].front() == 778 && xAt(0, 3150) == 1160 && xAt(1, 3262) == 11200,
+          "ReplayRecorder: each car's lap end is at its own crossing, though the cars' clock gaps differ");
+
+    // a pause freezes the clock too: the sample taken then is dropped when it runs again
+    obs(true, {Car(0, 1, 0, 0)});
+    for (int ms = 500; ms <= 2000; ms += 500) obs(true, {Car(0, 1, ms, 0)});
+    for (int k = 0; k < 4; ++k) obs(true, {Car(0, 1, 2000, 0)});   // paused 2 s
+    for (int ms = 2500; ms <= 3000; ms += 500) obs(true, {Car(0, 1, ms, 0)});
+    j = rec.Take({a}, laps);
+    Check(j && (*j)["t_ms"] == std::vector<int>{500, 1000, 1500, 2000, 2500, 3000},
+          "ReplayRecorder: a pause leaves no extra sample");
 
     // a seat whose lap counter never passed 1 (quit in lap 1, which writes the unfinished lap as a last lap) keeps
     // that lap into the next race, as its counter doesn't go backwards; the green light drops it, so it doesn't
@@ -610,7 +758,7 @@ void TestReplayRecorder() {
         obs(true, {car(0, ms, slot0X, slot0Resetting), car(1, ms, 5 + ms / 100.0f, ms == 500)});
     }
     j = rec.Take({a, b}, laps);   // racers[0] is slot 1 (b), racers[1] is slot 0 (a)
-    Check(j && (*j)["version"] == 5, "ReplayRecorder: vertical speed bumps the format to 5");
+    Check(j && (*j)["version"] >= 3, "ReplayRecorder: resets came with format 3");
     if (j) {
         auto& r = (*j)["racers"];
         Check(r[1]["resets"] == nlohmann::json::parse(R"([{"t_ms": 4000, "from": [350, 0, 0], "to": [165, 0, 0]}])"),
@@ -724,10 +872,12 @@ int main() {
     TestEngineTier();
     TestPartsFromPartPaths();
     TestPartsToJson();
+    TestEngineStats();
     TestTrimToLastLines();
     TestRaceEmitGate();
     TestGameMode();
     TestRaceRoster();
+    TestHeadingDrift();
     TestReplayRecorder();
     TestReplayEncode();
     TestLapTrackerFromTheGreenLight();

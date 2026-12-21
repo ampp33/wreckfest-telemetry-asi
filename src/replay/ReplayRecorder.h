@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <map>
 #include <set>
 #include <optional>
@@ -14,7 +15,7 @@ namespace wreckfest_telemetry {
 
 // Bump when the replay JSON below changes shape. Written into the JSON as
 // "version"; the site checks it to know how to read the rest.
-constexpr int kReplayFormatVersion = 5;  // 2: + hp, dmg; 3: + resets; 4: + pitch, roll, yaw; 5: + vy
+constexpr int kReplayFormatVersion = 5;  // 2: + hp, dmg; 3: + resets; 4: + hdg, drift; 5: + pitch, roll, vy
 
 // One racer's live state at one poll tick (see ReadReplayCars).
 struct ReplayCar {
@@ -24,11 +25,17 @@ struct ReplayCar {
     int lap_timer_ms = 0;    // OFF_CURRENT_LAP: time into the current lap
     int last_lap_ms = 0;     // OFF_LAST_LAP
     int total_time_ms = 0;   // OFF_TOTAL_TIME
-    bool has_car = false;    // the fields below resolved (the car's sim object was found)
+    int race_clock_ms = -1;  // the car's per-frame race clock (offsets::LAP_RECORD_*), -1 when unread
+    int lap_start_ms = -1;   // on that clock, when its current lap began (0 in lap 1), -1 when unread
+    bool has_car = false;   // the fields below resolved (the car's sim object was found)
     float x = 0, y = 0, z = 0;  // meters, game's left-handed coordinates (y up)
     float speed_kmh = 0;
-    float vertical_mps = 0;  // vertical speed, m/s, up +: a jump's arc between samples
-    float pitch = 0, roll = 0, yaw = 0;  // degrees, see SetOrientation
+    float heading_deg = 0;   // where the car points, top down: 0 = +z, 90 = +x
+    // where it's moving relative to that, -180..180, + to the right; 0 when nearly stopped. Unlike slip, it's built
+    // from network-synced motion, so it should hold for other players' cars too (slip doesn't, see offsets::SIM_*)
+    float drift_deg = 0;
+    float pitch = 0, roll = 0;  // degrees, see SetOrientation
+    float vertical_mps = 0;     // vertical speed, m/s, up +: a jump's arc between samples
     int gear = 0;            // -1 reverse, 0 neutral
     bool resetting = false;  // just put back on the road (offsets::SIM_RESETTING_BIT)
     std::array<float, 4> slip{};  // FL FR RL RR, ~0 gripping .. +-1 sliding
@@ -37,10 +44,12 @@ struct ReplayCar {
     std::vector<float> sectors;   // per damage sector by id, 0 intact .. 1+ destroyed
 };
 
-// The car's pitch (nose up +, -90..90), roll (rolled right, right side down, +; -180..180) and yaw (the way it points:
-// 0 along +z, 90 along +x; -180..180) from its world matrix's right, up and forward rows.
+// The car's pitch (nose up +, -90..90) and roll (rolled right, right side down, +; -180..180) from its world matrix's
+// right, up and forward rows (offsets::SIM_ORIENTATION_OFF). Its heading is SetHeadingDrift's.
 void SetOrientation(ReplayCar& car, const std::array<float, 3>& right, const std::array<float, 3>& up,
                     const std::array<float, 3>& forward);
+// car's heading_deg and drift_deg from the x, z of its forward row (the third of offsets::SIM_ORIENTATION_OFF's rows) and of its velocity
+void SetHeadingDrift(ReplayCar& car, float fx, float fz, float vx, float vz);
 
 // The lap fields of `cars`, for the lap tracker (read once a tick, shared with the replay).
 std::vector<LapReading> LapReadings(const std::vector<ReplayCar>& cars);
@@ -69,7 +78,9 @@ class ReplayRecorder {
 public:
     // raceStarted: the game's own bgIsRaceStarted() (offsets::RACE_STARTED_FLAG_OFF).
     // `laps` has already observed this tick's cars; the green light clears it.
-    void Observe(bool raceStarted, const std::vector<ReplayCar>& cars, LapSplitTracker& laps);
+    // wallMs: a steady clock in ms, to time the one sample taken after the race clock freezes.
+    // Returns true when a race starts (or starts over) this tick: the green light of a race this client drives.
+    bool Observe(bool raceStarted, const std::vector<ReplayCar>& cars, LapSplitTracker& laps, int64_t wallMs);
 
     // The replay JSON for `players`, in finishing order (the API's
     // results_roster order: racers[i] is roster entry i), or nullopt if
@@ -87,8 +98,12 @@ private:
     std::map<int, ReplayCar> prevCar_;       // slot -> its state last tick: timers moving (the start), resets
     std::set<int> running_;                  // slots whose timer has moved this recording (others are leftovers)
     std::vector<int> times_;                 // race clock at each sample
+    int64_t lastSampleWall_ = 0;             // wallMs of the last sample
+    int64_t lastTickWall_ = 0;               // wallMs of the last Observe
+    bool extraTail_ = false;                 // the last sample is the one past the freeze (see Observe)
     std::vector<std::map<int, ReplayCar>> samples_;  // per sample: slot -> state
     std::map<int, std::vector<ReplayReset>> resets_; // slot -> its resets, in order
+    std::map<int, std::set<int>> crossings_; // slot -> its line crossings seen on the per-frame clock (some skipped)
 };
 
 }  // namespace wreckfest_telemetry

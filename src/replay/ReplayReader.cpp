@@ -15,9 +15,14 @@ using namespace offsets;
 
 namespace {
 
+struct SimRef {
+    uintptr_t sim;
+    int index;  // in the sim array, and so in the lap record array
+};
+
 // slot -> sim object, via each sim's car assembly ("vehicle/NN/...")
-std::map<int, uintptr_t> SimsBySlot(uintptr_t moduleBase, uintptr_t tableBase) {
-    std::map<int, uintptr_t> out;
+std::map<int, SimRef> SimsBySlot(uintptr_t moduleBase, uintptr_t tableBase) {
+    std::map<int, SimRef> out;
     for (int i = 0; i < RACE_SIM_ARRAY_LEN; ++i) {
         auto sim = ReadU64(moduleBase + RACE_SIM_ARRAY_OFF + i * 8);
         if (!sim || *sim < 0x10000) continue;
@@ -27,9 +32,21 @@ std::map<int, uintptr_t> SimsBySlot(uintptr_t moduleBase, uintptr_t tableBase) {
         if (!idx || *idx <= 0 || static_cast<uint32_t>(*idx) >= REGISTRY_CAPACITY) continue;
         auto name = ReadCString(tableBase + NAME_ARR_OFF + static_cast<uint64_t>(*idx) * REGISTRY_STRIDE, 160);
         auto parsed = name ? ParseAssemblyName(*name) : std::nullopt;
-        if (parsed) out.emplace(parsed->slot, static_cast<uintptr_t>(*sim));
+        if (parsed) out.emplace(parsed->slot, SimRef{static_cast<uintptr_t>(*sim), i});
     }
     return out;
+}
+
+// the per-frame race clock and lap start from sim `index`'s lap record into `car`, if it's there
+void ReadLapRecord(uintptr_t moduleBase, int index, ReplayCar& car) {
+    auto rec = ReadU64(moduleBase + LAP_RECORD_ARRAY_OFF + index * 8);
+    if (!rec || *rec < 0x10000) return;
+    auto own = ReadI32(*rec);
+    auto start = ReadI32(*rec + LAP_RECORD_LAP_START_OFF);
+    auto clock = ReadI32(*rec + LAP_RECORD_CLOCK_OFF);
+    if (!own || *own != index || !start || !clock || *start < 0 || *clock < *start) return;
+    car.lap_start_ms = *start;
+    car.race_clock_ms = *clock;
 }
 
 bool ReadCar(uintptr_t sim, ReplayCar& car) {
@@ -60,6 +77,7 @@ bool ReadCar(uintptr_t sim, ReplayCar& car) {
     car.resetting = (static_cast<uint32_t>(*flags) & SIM_RESETTING_BIT) != 0;
     for (int w = 0; w < 4; ++w) car.slip[w] = *v[6 + w];
     SetOrientation(car, rows[0], rows[1], rows[2]);
+    SetHeadingDrift(car, rows[2][0], rows[2][2], *v[3], *v[5]);   // the forward row's x, z
     return true;
 }
 
@@ -75,12 +93,10 @@ void ReadDamage(uintptr_t damageData, int slot, ReplayCar& car) {
         return;  // an empty seat (0 sectors) or not readable
     }
     std::vector<float> dmg(*count, 0.0f);
-    for (int s = 0; s < *count; ++s) {
-        uintptr_t e = *sectors + static_cast<uint64_t>(s) * DAMAGE_SECTOR_STRIDE;
-        auto id = ReadI32(e);
-        auto norm = ReadF32(e + DAMAGE_SECTOR_NORM_OFF);
-        if (!id || !norm || *id < 0 || *id >= *count || !std::isfinite(*norm)) return;
-        dmg[*id] = *norm;
+    for (int s = 0; s < *count; ++s) {  // by position: online the id field reads 0 for every sector
+        auto norm = ReadF32(*sectors + static_cast<uint64_t>(s) * DAMAGE_SECTOR_STRIDE + DAMAGE_SECTOR_NORM_OFF);
+        if (!norm || !std::isfinite(*norm)) return;
+        dmg[s] = *norm;
     }
     car.health = std::clamp(*hp / static_cast<float>(*maxHp), 0.0f, 1.0f);
     car.sectors = std::move(dmg);
@@ -92,7 +108,7 @@ void ReadDamage(uintptr_t damageData, int slot, ReplayCar& car) {
 std::vector<ReplayCar> ReadReplayCars(uintptr_t moduleBase, uintptr_t tableBase, const std::vector<uintptr_t>& slotAddrs) {
     std::vector<ReplayCar> out;
     if (slotAddrs.empty()) return out;
-    auto sims = tableBase ? SimsBySlot(moduleBase, tableBase) : std::map<int, uintptr_t>{};
+    auto sims = tableBase ? SimsBySlot(moduleBase, tableBase) : std::map<int, SimRef>{};
     uintptr_t damageData = 0;  // 0 = no damage data this tick
     int damageCount = 0;
     if (auto desc = tableBase ? HashRegistryLookup(tableBase, DAMAGE_REGISTRY_NAME) : std::nullopt; desc && *desc >= 0x10000) {
@@ -119,7 +135,8 @@ std::vector<ReplayCar> ReadReplayCars(uintptr_t moduleBase, uintptr_t tableBase,
         car.last_lap_ms = *last;
         car.total_time_ms = *total;
         auto sim = sims.find(car.slot);
-        car.has_car = sim != sims.end() && ReadCar(sim->second, car);
+        car.has_car = sim != sims.end() && ReadCar(sim->second.sim, car);
+        if (sim != sims.end()) ReadLapRecord(moduleBase, sim->second.index, car);
         if (damageData && car.slot < damageCount) ReadDamage(damageData, car.slot, car);
         out.push_back(car);
     }

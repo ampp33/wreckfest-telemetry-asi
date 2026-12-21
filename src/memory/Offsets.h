@@ -136,13 +136,19 @@ constexpr int RACE_SIM_ARRAY_LEN = 24;
 constexpr uint64_t SIM_PLAYER_RECORD_OFF = 0xb38;
 constexpr uint64_t RECORD_ASSEMBLY_IDX_OFF = 0x78;
 constexpr uint64_t RECORD_ASSISTS_OFF = 0xf8;
+// float32 kg: the car's weight as its garage stats panel shows it (armor included). Verified live 2026-12-13
+// (Proton/Steam, online, 22 cars): local car = panel, two other humans' = their own panels (read in lb there).
+// +0x8 before it is another, smaller mass of unknown meaning (not weight minus armor).
+constexpr uint64_t SIM_WEIGHT_OFF = 0xaace0c;
 
 // Live car state on the same sim objects, for the race replay (read ~1/s
 // while racing). Verified live 2026-11-28/29 (Proton/Steam, solo and with
 // 13 AI) against real shift points and an e-brake slide.
 // The car's 4x4 world matrix, row-major, rows 16 bytes apart: right (0x7a0), up (0x7b0), forward (0x7c0), then the
 // position row below. From the decompile: the sim's set-transform copies a 16-float matrix to 0x7a0..0x7dc, and the
-// wheels' world points are local x*row0 + y*row1 + z*row2 + position. Not yet checked live.
+// wheels' world points are local x*row0 + y*row1 + z*row2 + position. The forward row checked live 2026-12-10 (online,
+// two cars): it lines up with the velocity while driving (median cos +0.98); pitch and roll from it looked right in
+// replays 2026-12-20 (jumps, a rollover).
 constexpr uint64_t SIM_ORIENTATION_OFF = 0x7a0;
 constexpr uint64_t SIM_MATRIX_ROW_STRIDE = 0x10;
 constexpr uint64_t SIM_POSITION_OFF = 0x7d0;  // 3 x float32 x, y, z meters (y up, left-handed)
@@ -156,6 +162,21 @@ constexpr uint64_t SIM_WHEEL_STRIDE = 0x10;
 // with 4 AI: 10 resets; online, 24 cars: 11 resets, other humans' included; no false ones in either).
 constexpr uint64_t SIM_FLAGS_OFF = 0x10e0;
 constexpr uint32_t SIM_RESETTING_BIT = 0x100;
+
+// Each car's lap record, a static array parallel to the sims (same index i):
+//   rec = [module + LAP_RECORD_ARRAY_OFF + i*8], valid only when int32 [rec] == i (other entries are stale)
+//   int32 [rec + 0x4] time into the current lap, [rec + 0x10] race time the lap began,
+//   [rec + LAP_RECORD_CLOCK_OFF] race clock (ms from the green light; freezes when that car finishes)
+// Updated every frame, online too, where the result slots' timers only step every ~384 ms (server-synced), which
+// put replay samples up to 384 ms off their positions. Found by scanning for a per-frame clock and verified live
+// 2026-12-07 (Proton/Steam, online, two races of 10 cars): the cars sit within +-0.6 m of the finish line when
+// their record rolls over a lap, at any speed, against +-6 m for the slot timers.
+// Online that clock is this client's: it starts a little after the server's (70-90 ms seen on one server, ~250 ms on
+// a laggy one), while lap times are the server's -- the server's first lap is longer by that much, later laps match
+// within a few ms (two races of 10 cars, 2026-12-07). Offline they're the same clock.
+constexpr uint64_t LAP_RECORD_ARRAY_OFF = 0x183c448;
+constexpr uint64_t LAP_RECORD_LAP_START_OFF = 0x10;
+constexpr uint64_t LAP_RECORD_CLOCK_OFF = 0x14;
 
 // Car health and per-sector damage, for the race replay. The registry object
 // DAMAGE_REGISTRY_NAME is a block descriptor {u64 data, int32 count = 24};
@@ -172,7 +193,10 @@ constexpr uint64_t DAMAGE_HP_OFF = 0x38;        // float32 hit points left; heal
 // Sector element: int32 id, float32 weight, int32 status, float32 damage, float32 damage / weight. The last is
 // the one shown: 0 intact, 1 destroyed (status flips 3 -> 4 there, seen across 55 sectors 2026-12-01), and it
 // keeps adding up past 1. Ids 0-6 per the game's damage_sector_* names:
-// front_left, front_right, rear_left, rear_right, side_left, side_right, engine; 7-10 unnamed.
+// front_left, front_right, rear_left, rear_right, side_left, side_right, engine; 7-10 unnamed (7 moves with front-left
+// hits, 8 with front-right). Online (verified live 2026-12-11, 14 racers) only the last field is set, in 1/255 steps
+// (a byte from the server, so 0..1), and id/weight/status read 0/1.0/0 for every sector: index by array position,
+// which offline always equals the id (verified 2026-12-11 against the HUD: front red, back pink, sides faint).
 constexpr uint64_t DAMAGE_SECTOR_STRIDE = 0x14;
 constexpr uint64_t DAMAGE_SECTOR_NORM_OFF = 0x10;
 constexpr int DAMAGE_MAX_SECTORS = 16;

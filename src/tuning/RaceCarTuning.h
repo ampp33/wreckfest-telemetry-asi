@@ -21,7 +21,7 @@ struct RaceCar {
     std::string codename;
     bool ai = false;
     std::map<std::string, int> tuning;
-    CarParts parts;
+    CarParts parts;  // stats: engine figures only; the weight comes from the car's sim
 };
 
 // Every race car's assembly currently registered. Call once per race, at

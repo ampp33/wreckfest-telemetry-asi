@@ -6,20 +6,12 @@ It reads full race results, car/track/tuning/assist-settings/weight data, and la
 
 ## Installation
 
-1. Download the latest release zip from the
-   [Releases](https://github.com/ampp33/wreckfest-telemetry-asi/releases) page. It already bundles
-   **Ultimate ASI Loader**'s `version.dll` and a `scripts/` folder containing
-   `wreckfest_telemetry-<version>.asi` (the version is baked into the filename so you can tell
-   what you have installed later) and `api-key.txt`.
-1. Extract it into your Wreckfest install root directory (next to `Wreckfest_x64.exe`), so
-   `version.dll` and `scripts/` land there.
-1. Go to the [Wreckfest Race Log API Keys](https://wfracelog.com/#/settings/api-keys) page and
-   generate an API key.
-1. Open `scripts/api-key.txt` and replace the placeholder text with the API key you generated
-   (one line, nothing else).
-1. **Steam Play (Proton) only**: add `WINEDLLOVERRIDES="version=n,b" %command%` to Wreckfest's
-   launch options, so Wine loads the real proxy DLL instead of its own built-in stub. Not needed on
-   native Windows.
+Follow the instructions on the [Wreckfest Race Log plugin page](https://wfracelog.com/#/plugin).
+
+**Upgrading**: extract the new release zip into your Wreckfest install folder and overwrite all
+existing files when asked. Then delete any Wreckfest telemetry `.asi` file in the `scripts`
+folder that isn't named `wreckfest_telemetry.asi` (e.g. an old `wreckfest_telemetry-v1.2.0.asi`).
+Your `api-key.txt` is left alone.
 
 **Verifing it's working**: Complete a race in Wreckfest, the race log entry should appear at the top of the table in the [races](https://wfracelog.com/#/races) page.
 
