@@ -39,6 +39,14 @@ bool ReadCar(uintptr_t sim, ReplayCar& car) {
         v[3 + k] = ReadF32(sim + SIM_VELOCITY_OFF + k * 4);
     }
     for (int w = 0; w < 4; ++w) v[6 + w] = ReadF32(sim + SIM_WHEEL_SLIP_OFF + w * SIM_WHEEL_STRIDE);
+    std::array<std::array<float, 3>, 3> rows{};   // right, up, forward
+    for (int row = 0; row < 3; ++row) {
+        for (int k = 0; k < 3; ++k) {
+            auto f = ReadF32(sim + SIM_ORIENTATION_OFF + row * SIM_MATRIX_ROW_STRIDE + k * 4);
+            if (!f || !std::isfinite(*f)) return false;
+            rows[row][k] = *f;
+        }
+    }
     auto gear = ReadI32(sim + SIM_GEAR_OFF);
     auto flags = ReadI32(sim + SIM_FLAGS_OFF);
     if (!gear || !flags) return false;
@@ -47,9 +55,11 @@ bool ReadCar(uintptr_t sim, ReplayCar& car) {
     }
     car.x = *v[0], car.y = *v[1], car.z = *v[2];
     car.speed_kmh = std::sqrt(*v[3] * *v[3] + *v[4] * *v[4] + *v[5] * *v[5]) * 3.6f;
+    car.vertical_mps = *v[4];
     car.gear = *gear;
     car.resetting = (static_cast<uint32_t>(*flags) & SIM_RESETTING_BIT) != 0;
     for (int w = 0; w < 4; ++w) car.slip[w] = *v[6 + w];
+    SetOrientation(car, rows[0], rows[1], rows[2]);
     return true;
 }
 

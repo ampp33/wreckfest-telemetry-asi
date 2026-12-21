@@ -510,6 +510,23 @@ void TestReplayRecorder() {
     }
     Check(!rec.Take({a, b}, laps).has_value(), "ReplayRecorder: Take clears the recording");
 
+    // orientation: nose 30 degrees up, pointing along +x, rolled right 90 (on its right side: right row points down)
+    ReplayCar tipped = Car(0, 1, 0, 0);
+    const float half = 0.5f, rootThreeHalves = 0.8660254f;
+    SetOrientation(tipped, {0, -1, 0}, {-half, 0, rootThreeHalves}, {rootThreeHalves, half, 0});
+    Check(std::lround(tipped.pitch) == 30 && std::lround(tipped.yaw) == 90 && std::lround(tipped.roll) == 90,
+          "SetOrientation: pitch, yaw and roll in degrees from the matrix rows");
+    obs(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
+    for (int ms = 500; ms <= 2000; ms += 500) {
+        ReplayCar c = tipped;
+        c.lap_timer_ms = ms, c.vertical_mps = -7.34f;
+        obs(true, {c, Car(1, 1, ms, 0)});
+    }
+    j = rec.Take({a, b}, laps);   // racers[1] is slot 0
+    Check(j && (*j)["racers"][1]["pitch"][0] == 30 && (*j)["racers"][1]["roll"][0] == 90 && (*j)["racers"][1]["yaw"][0] == 90 &&
+              (*j)["racers"][0]["yaw"][0] == 0 && (*j)["racers"][1]["vy"][0] == -73,
+          "ReplayRecorder: pitch, roll and yaw as whole degrees, vertical speed in decimeters a second");
+
     // a finished race's final lap never shows as a crossing (the finish freeze), so a racer's resolved lap times,
     // final lap included, win over the crossings recorded; without them the crossings stand
     obs(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
@@ -593,7 +610,7 @@ void TestReplayRecorder() {
         obs(true, {car(0, ms, slot0X, slot0Resetting), car(1, ms, 5 + ms / 100.0f, ms == 500)});
     }
     j = rec.Take({a, b}, laps);   // racers[0] is slot 1 (b), racers[1] is slot 0 (a)
-    Check(j && (*j)["version"] == 3, "ReplayRecorder: resets bump the format to 3");
+    Check(j && (*j)["version"] == 5, "ReplayRecorder: vertical speed bumps the format to 5");
     if (j) {
         auto& r = (*j)["racers"];
         Check(r[1]["resets"] == nlohmann::json::parse(R"([{"t_ms": 4000, "from": [350, 0, 0], "to": [165, 0, 0]}])"),

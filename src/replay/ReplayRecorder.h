@@ -14,7 +14,7 @@ namespace wreckfest_telemetry {
 
 // Bump when the replay JSON below changes shape. Written into the JSON as
 // "version"; the site checks it to know how to read the rest.
-constexpr int kReplayFormatVersion = 3;  // 2: + hp, dmg; 3: + resets
+constexpr int kReplayFormatVersion = 5;  // 2: + hp, dmg; 3: + resets; 4: + pitch, roll, yaw; 5: + vy
 
 // One racer's live state at one poll tick (see ReadReplayCars).
 struct ReplayCar {
@@ -27,6 +27,8 @@ struct ReplayCar {
     bool has_car = false;    // the fields below resolved (the car's sim object was found)
     float x = 0, y = 0, z = 0;  // meters, game's left-handed coordinates (y up)
     float speed_kmh = 0;
+    float vertical_mps = 0;  // vertical speed, m/s, up +: a jump's arc between samples
+    float pitch = 0, roll = 0, yaw = 0;  // degrees, see SetOrientation
     int gear = 0;            // -1 reverse, 0 neutral
     bool resetting = false;  // just put back on the road (offsets::SIM_RESETTING_BIT)
     std::array<float, 4> slip{};  // FL FR RL RR, ~0 gripping .. +-1 sliding
@@ -34,6 +36,11 @@ struct ReplayCar {
     float health = 0;             // hit points left / max, 0..1
     std::vector<float> sectors;   // per damage sector by id, 0 intact .. 1+ destroyed
 };
+
+// The car's pitch (nose up +, -90..90), roll (rolled right, right side down, +; -180..180) and yaw (the way it points:
+// 0 along +z, 90 along +x; -180..180) from its world matrix's right, up and forward rows.
+void SetOrientation(ReplayCar& car, const std::array<float, 3>& right, const std::array<float, 3>& up,
+                    const std::array<float, 3>& forward);
 
 // The lap fields of `cars`, for the lap tracker (read once a tick, shared with the replay).
 std::vector<LapReading> LapReadings(const std::vector<ReplayCar>& cars);

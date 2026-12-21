@@ -140,6 +140,11 @@ constexpr uint64_t RECORD_ASSISTS_OFF = 0xf8;
 // Live car state on the same sim objects, for the race replay (read ~1/s
 // while racing). Verified live 2026-11-28/29 (Proton/Steam, solo and with
 // 13 AI) against real shift points and an e-brake slide.
+// The car's 4x4 world matrix, row-major, rows 16 bytes apart: right (0x7a0), up (0x7b0), forward (0x7c0), then the
+// position row below. From the decompile: the sim's set-transform copies a 16-float matrix to 0x7a0..0x7dc, and the
+// wheels' world points are local x*row0 + y*row1 + z*row2 + position. Not yet checked live.
+constexpr uint64_t SIM_ORIENTATION_OFF = 0x7a0;
+constexpr uint64_t SIM_MATRIX_ROW_STRIDE = 0x10;
 constexpr uint64_t SIM_POSITION_OFF = 0x7d0;  // 3 x float32 x, y, z meters (y up, left-handed)
 constexpr uint64_t SIM_VELOCITY_OFF = 0x7e0;  // 3 x float32 m/s; speed = length * 3.6 km/h
 constexpr uint64_t SIM_GEAR_OFF = 0xe44;      // int32: 0 neutral, -1 reverse

@@ -35,6 +35,17 @@ std::map<int, ReplayCar> Between(const std::map<int, ReplayCar>& a, int ta, cons
 
 }  // namespace
 
+void SetOrientation(ReplayCar& car, const std::array<float, 3>& right, const std::array<float, 3>& up,
+                    const std::array<float, 3>& forward) {
+    constexpr float kDegreesPerRadian = 57.2957795f;
+    float forwardLength = std::sqrt(forward[0] * forward[0] + forward[1] * forward[1] + forward[2] * forward[2]);
+    if (forwardLength <= 0) return;
+    float noseRise = std::clamp(forward[1] / forwardLength, -1.0f, 1.0f);
+    car.pitch = std::asin(noseRise) * kDegreesPerRadian;
+    car.yaw = std::atan2(forward[0], forward[2]) * kDegreesPerRadian;
+    car.roll = std::atan2(-right[1], up[1]) * kDegreesPerRadian;   // the right side's drop against the roof's rise
+}
+
 std::vector<LapReading> LapReadings(const std::vector<ReplayCar>& cars) {
     std::vector<LapReading> out;
     out.reserve(cars.size());
@@ -141,7 +152,8 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
     auto racers = nlohmann::json::array();
     for (const auto* p : ordered) {
         // every roster entry gets a racer, all nulls if unrecorded, so racers[i] stays roster entry i
-        nlohmann::json x = nlohmann::json::array(), y = x, z = x, kmh = x, gear = x, pos = x, slip = x, hp = x, dmg = x;
+        nlohmann::json x = nlohmann::json::array(), y = x, z = x, kmh = x, gear = x, pos = x, slip = x, hp = x, dmg = x,
+                       pitch = x, roll = x, yaw = x, vy = x;
         for (const auto& sample : samples_) {
             auto it = p->slot_index ? sample.find(*p->slot_index) : sample.end();
             if (it != sample.end() && it->second.has_damage) {
@@ -155,7 +167,7 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
                 dmg.push_back(nullptr);
             }
             if (it == sample.end() || !it->second.has_car) {
-                for (auto* a : {&x, &y, &z, &kmh, &gear, &pos, &slip}) a->push_back(nullptr);
+                for (auto* a : {&x, &y, &z, &kmh, &gear, &pos, &slip, &pitch, &roll, &yaw, &vy}) a->push_back(nullptr);
                 continue;
             }
             const ReplayCar& c = it->second;
@@ -163,6 +175,10 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
             y.push_back(std::lround(c.y * 10));
             z.push_back(std::lround(c.z * 10));
             kmh.push_back(std::lround(c.speed_kmh));
+            pitch.push_back(std::lround(c.pitch));  // whole degrees
+            roll.push_back(std::lround(c.roll));
+            yaw.push_back(std::lround(c.yaw));
+            vy.push_back(std::lround(c.vertical_mps * 10));  // decimeters a second
             gear.push_back(c.gear);
             pos.push_back(c.position);
             auto wheels = nlohmann::json::array();
@@ -181,7 +197,7 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
             }
         }
         racers.push_back({{"x", x}, {"y", y}, {"z", z}, {"kmh", kmh}, {"gear", gear}, {"pos", pos}, {"slip", slip},
-                          {"hp", hp}, {"dmg", dmg}, {"laps_ms", lapsMs}, {"resets", resets}});
+                          {"hp", hp}, {"dmg", dmg}, {"pitch", pitch}, {"roll", roll}, {"yaw", yaw}, {"vy", vy}, {"laps_ms", lapsMs}, {"resets", resets}});
     }
     nlohmann::json out = {{"version", kReplayFormatVersion}, {"t_ms", times_}, {"racers", racers}};
     Clear();
