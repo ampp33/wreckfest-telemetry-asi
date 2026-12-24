@@ -374,12 +374,13 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
 
             // race.players is final here (QUITs appended), so the replay's racers line up with results_roster
             if (auto replay = state.replay.Take(race.players, state.lapSplits)) {
-                auto gz = Gzip(replay->dump());
+                auto packed = PackReplay(*replay);
+                auto gz = packed ? Gzip(packed->dump()) : std::nullopt;
                 const bool tooBig = gz && gz->size() > kMaxReplayBytes;
                 if (gz && !tooBig) race.replay_base64 = Base64(*gz);
                 DebugLog((L"replay: " + std::to_wstring((*replay)["t_ms"].size()) + L" samples, " +
                           (gz ? std::to_wstring(gz->size()) + L" bytes gzipped" + (tooBig ? L" -- TOO BIG, not sent" : L"")
-                              : std::wstring(L"gzip FAILED -- not sent")))
+                              : std::wstring(L"packing FAILED -- not sent")))
                              .c_str());
                 if (state.readCount > 0) {
                     DebugLog((L"replay: reading the game took " + std::to_wstring(state.readMsTotal / state.readCount) +

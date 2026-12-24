@@ -15,7 +15,7 @@ namespace wreckfest_telemetry {
 
 // Bump when the replay JSON below changes shape. Written into the JSON as
 // "version"; the site checks it to know how to read the rest.
-constexpr int kReplayFormatVersion = 5;  // 2: + hp, dmg; 3: + resets; 4: + hdg, drift; 5: + pitch, roll, vy
+constexpr int kReplayFormatVersion = 6;  // 2: + hp, dmg; 3: + resets; 4: + hdg, drift; 5: + pitch, roll, vy; 6: PackReplay
 
 // One racer's live state at one poll tick (see ReadReplayCars).
 struct ReplayCar {
@@ -82,7 +82,7 @@ public:
     // Returns true when a race starts (or starts over) this tick: the green light of a race this client drives.
     bool Observe(bool raceStarted, const std::vector<ReplayCar>& cars, LapSplitTracker& laps, int64_t wallMs);
 
-    // The replay JSON for `players`, in finishing order (the API's
+    // The replay JSON, before PackReplay, for `players`, in finishing order (the API's
     // results_roster order: racers[i] is roster entry i), or nullopt if
     // nothing was recorded. Each racer's laps_ms is their resolved
     // lap_times_ms when set (cross-checked, final lap included), else the

@@ -786,6 +786,24 @@ void TestReplayRecorder() {
 }
 
 void TestReplayEncode() {
+    // the same example as the site's tools/check-replay-format.mjs
+    auto file = nlohmann::json::parse(R"({"version": 6, "t_ms": [300, 556, 800], "racers": [
+        {"x": [-10, null, 30000], "y": [0, 1, 2], "z": [5, 5, 5], "kmh": [100, 101, 99], "hdg": [359, 0, 1], "drift": [0, -1, 1],
+         "vy": [0, 0, 0], "pitch": [0, 0, 0], "roll": [0, 0, 0], "gear": [-1, 0, 1], "pos": [1, 1, 2], "hp": [100, null, 93],
+         "slip": [[0, 1], null, [2, 3]], "dmg": [null, null, null], "laps_ms": [700], "resets": []}]})");
+    auto packed = PackReplay(file);
+    Check(packed.has_value(), "PackReplay: packs");
+    if (packed) {
+        Check((*packed)["version"] == 6 && (*packed)["racers"][0]["laps_ms"][0] == 700, "PackReplay: version and laps as they are");
+        Check((*packed)["gear"][0] == "$#%" && (*packed)["pos"][0] == "%#%" && (*packed)["y"][0] == "#%#" &&
+                  (*packed)["drift"][0] == "#$'", "PackReplay: a character per value, change, or change of change");
+        Check((*packed)["hp"][0] == "\u00eb 0" && (*packed)["slip"][0] == nlohmann::json::array({"# '", "% )"}) &&
+                  (*packed)["dmg"][0].empty(), "PackReplay: null is a space, lists are a string per part");
+        Check((*packed)["x"][0] == "6 \U0000f2ab", "PackReplay: skips the surrogates");
+    }
+    file["racers"][0]["x"][2] = 2000000;
+    Check(!PackReplay(file).has_value(), "PackReplay: refuses a change too big for a character");
+
     Check(Base64("") == "" && Base64("f") == "Zg==" && Base64("fo") == "Zm8=" && Base64("foobar") == "Zm9vYmFy",
           "Base64: RFC 4648 test vectors");
     std::string text;
