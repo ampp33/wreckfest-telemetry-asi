@@ -60,7 +60,7 @@ struct ReplayReset {
     std::array<float, 3> from{}, to{};
 };
 
-// Records every racer about twice a second (plus, at Take(), a sample exactly
+// Records every racer about four times a second (plus, at Take(), a sample exactly
 // at each lap end, interpolated), from the green light until the
 // lap timers stop, for the site's race replay, and every reset as it happens
 // (seen at poll rate, where the car's resetting flag comes on). Observe() every poll tick;
@@ -100,6 +100,8 @@ private:
     std::vector<int> times_;                 // race clock at each sample
     int64_t lastSampleWall_ = 0;             // wallMs of the last sample
     int64_t lastTickWall_ = 0;               // wallMs of the last Observe
+    int64_t lastAdvanceWall_ = 0;            // wallMs when the slot timers last moved
+    int heldSamples_ = 0;                    // samples since then (see Observe)
     bool extraTail_ = false;                 // the last sample is the one past the freeze (see Observe)
     std::vector<std::map<int, ReplayCar>> samples_;  // per sample: slot -> state
     std::map<int, std::vector<ReplayReset>> resets_; // slot -> its resets, in order

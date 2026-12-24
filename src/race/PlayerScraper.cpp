@@ -348,12 +348,23 @@ ScrapeResult ScrapePlayers(uintptr_t moduleBase, std::optional<uintptr_t> tableB
                            : L"slots: registry lookup (gameplay_rule_data) didn't resolve -- falling back to the slow memory scan");
         }
         if (!slots) {
-            auto hits = ClusterSentinelHits(ScanForSentinels(EnumerateWritableRegions()));
+            // reads all of the game's memory, so not every poll: its hits are reused until the next scan
+            constexpr auto kScanInterval = std::chrono::seconds(5);
+            static std::vector<uintptr_t> hits;
+            static std::optional<std::chrono::steady_clock::time_point> lastScanEnd;
+            auto scanStart = std::chrono::steady_clock::now();
+            if (!lastScanEnd || scanStart - *lastScanEnd >= kScanInterval) {
+                hits = ClusterSentinelHits(ScanForSentinels(EnumerateWritableRegions()));
+                lastScanEnd = std::chrono::steady_clock::now();
+                auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(*lastScanEnd - scanStart).count();
+                DebugLog((L"slots: slow memory scan took " + std::to_wstring(ms) + L" ms, " +
+                          std::to_wstring(hits.size()) + L" hits").c_str());
+            }
             if (hits.empty()) {
                 outStillRacing = 0;
                 return result;
             }
-            slots = std::move(hits);
+            slots = hits;
         }
         addrs = *slots;
     }

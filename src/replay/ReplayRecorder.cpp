@@ -8,15 +8,16 @@ namespace wreckfest_telemetry {
 
 namespace {
 
-constexpr int kSampleMs = 500;        // every poll (WorkerThread's kPollIntervalSeconds)
+constexpr int kSampleMs = 250;        // every poll (WorkerThread's kPollIntervalSeconds)
 constexpr int kStartWindowMs = 10000;   // timers must start moving below this to count as a race start
 constexpr int kRestartJumpMs = 5000;    // the clock going back this far = a new race
 constexpr int kMaxClockGapMs = 2000;    // a bigger gap between the server's clock and this client's isn't believed
+constexpr int kSlotHoldMs = 450;       // online the slot timers step every ~384 ms: held still longer than this, they stopped
 constexpr int kClockSlackMs = 100;     // a per-frame clock advancing this much less than wall time stopped mid-tick
 // A frame writes the race clock, then runs its physics: positions read beside clock C are the cars at C + one 16 ms
 // tick (measured online 2026-12-09, Drytown: the game's own crossing times sit 17.5-19 ms after the clock-C reading)
 constexpr int kTickMs = 16;
-constexpr size_t kMaxSamples = 2 * 60 * 60 * 2;  // two hours, a safety cap
+constexpr size_t kMaxSamples = 2 * 60 * 60 * 4;  // two hours, a safety cap
 
 // The cars at clock t, between sample a (at ta) and b (at tb): position and speed linear, the rest from the nearer
 // sample. A car seen in only one of them, or reset in between, is as the nearer sample has it.
@@ -80,6 +81,7 @@ void ReplayRecorder::Clear() {
     resets_.clear();
     crossings_.clear();
     extraTail_ = false;
+    heldSamples_ = 0;
 }
 
 bool ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& cars, LapSplitTracker& laps,
@@ -153,7 +155,13 @@ bool ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& car
         resets_[c.slot].push_back({stamp, {from.x, from.y, from.z}, {c.x, c.y, c.z}});
     }
 
-    const bool frozen = clock <= lastClock_ || stopped;
+    if (clock > lastClock_) {
+        lastAdvanceWall_ = wallMs;
+        heldSamples_ = 0;
+    }
+    // between two steps of the online slot timers, or just past the finish: sampled, and Take drops it if the latter
+    const bool held = clock <= lastClock_ && frameClock >= 0 && wallMs - lastAdvanceWall_ < kSlotHoldMs;
+    const bool frozen = (clock <= lastClock_ && !held) || stopped;
     lastClock_ = std::max(lastClock_, clock);
     if (frozen) {
         // the last human crossed the line since the last sample (or the game is paused, or a stale tick). The cars
@@ -177,6 +185,7 @@ bool ReplayRecorder::Observe(bool raceStarted, const std::vector<ReplayCar>& car
     if (samples_.size() >= kMaxSamples) return started;
     if (!times_.empty() && stamp - times_.back() < kSampleMs - 50) return started;  // a poll early by a few ms still counts
     lastSampleWall_ = wallMs;
+    if (held) ++heldSamples_;
     times_.push_back(stamp);
     auto& sample = samples_.emplace_back();
     for (const auto& c : cars) sample[c.slot] = c;
@@ -266,6 +275,11 @@ std::optional<nlohmann::json> ReplayRecorder::Take(const std::vector<PlayerResul
         samples_.insert(samples_.begin() + i, std::move(sample));
     }
     if (extraTail_) {  // past the finish: only there to place the last crossing
+        times_.pop_back();
+        samples_.pop_back();
+    }
+    const int lastLine = lineTimes.empty() ? -1 : lineTimes.rbegin()->first;
+    for (; heldSamples_ > 0 && !times_.empty() && times_.back() > lastLine; --heldSamples_) {
         times_.pop_back();
         samples_.pop_back();
     }

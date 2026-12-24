@@ -527,10 +527,11 @@ void TestHeadingDrift() {
 void TestReplayRecorder() {
     ReplayRecorder rec;
     LapSplitTracker laps;   // fed the same tick's cars first, as the worker loop does
-    int64_t wall = 0;       // polls 500 ms apart
+    int64_t wall = 0;
+    int pollMs = 500;
     auto obs = [&](bool started, const std::vector<ReplayCar>& cars) {
         laps.Observe(LapReadings(cars));
-        return rec.Observe(started, cars, laps, wall += 500);
+        return rec.Observe(started, cars, laps, wall += pollMs);
     };
     // grid: timers at zero, not moving -- nothing recorded
     obs(true, {Car(0, 1, 0, 0), Car(1, 1, 0, 0)});
@@ -630,6 +631,23 @@ void TestReplayRecorder() {
     j = rec.Take({a}, laps);
     Check(j && (*j)["t_ms"] == std::vector<int>{516, 1016, 1516, 2016, 2516, 3016, 3516, 4016, 4516, 5016, 5760},
           "ReplayRecorder: samples timed by the per-frame clock, the slot timer still ends the race");
+
+    // the same polled every 250 ms, so some polls see no step of the slot timer: still a sample each, up to the finish
+    // (the slot timer stops at 6 s), or to the last line crossing when that's between the polls after it
+    pollMs = 250;
+    for (int finish : {0, 6100}) {
+        obs(true, {online(0, 0)});
+        for (int ms = 250; ms <= 6000; ms += 250) obs(true, {online(ms, ms)});
+        for (int ms = 6250; ms <= 8000; ms += 250) obs(true, {online(6000, ms)});
+        PlayerResult p = a;
+        if (finish) p.lap_times_ms = {finish};
+        std::vector<int> want;
+        for (int t = 516; t <= 6016; t += 250) want.push_back(t);
+        if (finish) want.push_back(finish);
+        j = rec.Take({p}, laps);
+        Check(j && (*j)["t_ms"] == want, "ReplayRecorder: four even samples a second online, ending at the finish");
+    }
+    pollMs = 500;
 
     // the last human's finish between polls (here at 3.2 s, after the 3 s sample), as seen live offline 2026-12-07:
     // the counter goes up, the last lap doesn't, the slot timer and every per-frame clock stop at the finish -- and

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -40,7 +41,13 @@ namespace wreckfest_telemetry {
 namespace {
 
 constexpr double kFlushBackoffSeconds[] = {60.0, 120.0, 300.0, 900.0};
-constexpr double kPollIntervalSeconds = 0.5;
+// Slept after each poll, so a slow one delays the next rather than piling up. Every poll reads the cars and laps.
+constexpr double kPollIntervalSeconds = 0.25;
+// Results are read every 2nd poll: RaceEmitGate wants them unchanged over two reads, which must be further apart than
+// the ~384 ms between online updates of the slots.
+constexpr int kPollsPerResults = 2;
+// The site rejects the whole race if its replay is bigger.
+constexpr size_t kMaxReplayBytes = 2 * 1024 * 1024;
 // The site treats a player as offline after 90s without one (3 missed pings).
 constexpr double kHeartbeatIntervalSeconds = 30.0;
 
@@ -106,10 +113,14 @@ struct WorkerLoopState {
     LapSplitTracker lapSplits;
     RaceRoster roster;
     ReplayRecorder replay;
+    unsigned poll = 0;
+    std::vector<uintptr_t> slotAddrs;  // from the last results read
+    // how long reading the game's memory took per poll, this recording (debug log)
+    double readMsTotal = 0, readMsMax = 0;
+    int readCount = 0;
     int flushBackoffIdx = 0;
     std::chrono::steady_clock::time_point nextFlushAt;
     int queuePending = 0;
-    std::chrono::steady_clock::time_point nextHeartbeatAt;  // epoch: first tick sends one
 };
 
 void EmitRace(const RaceResult& race, const std::wstring& logPath, const ApiConfig& apiConfig,
@@ -195,36 +206,52 @@ void AttemptQueueFlush(const PollContext& ctx, WorkerLoopState& state) {
 // chain anywhere in here must degrade to "skip this tick", never take the
 // game down with it.
 void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
+    const auto readStart = std::chrono::steady_clock::now();
+    const bool resultsPoll = state.poll++ % kPollsPerResults == 0;
     int stillRacing = 0;
     auto tableBase = GetTableBase(ctx.base);
 
-    ScrapeResult scrape = state.scanNeeded ? ScrapePlayers(ctx.base, tableBase, std::nullopt, stillRacing)
-                                           : ScrapePlayers(ctx.base, tableBase, state.cachedAddrs, stillRacing);
-    state.scanNeeded = false;
-    state.cachedAddrs = scrape.usedAddrs;
-    if (!state.cachedAddrs) state.scanNeeded = true;
+    ScrapeResult scrape;
+    if (resultsPoll) {
+        scrape = state.scanNeeded ? ScrapePlayers(ctx.base, tableBase, std::nullopt, stillRacing)
+                                  : ScrapePlayers(ctx.base, tableBase, state.cachedAddrs, stillRacing);
+        state.scanNeeded = false;
+        state.cachedAddrs = scrape.usedAddrs;
+        if (!state.cachedAddrs) state.scanNeeded = true;
+        state.slotAddrs = scrape.slotAddrs;
+    }
 
-    // A racer's car info is read as they join the race: if they quit, it's
-    // wiped long before results settle (see RaceRoster).
     // Every occupied slot, read once: the lap tracker's input (all racers' laps, for the log and the replay) and the
-    // replay's samples. scrape.slotAddrs, not the cache: the scraper only caches slots once someone's results validate
+    // replay's samples. slotAddrs, not the cache: the scraper only caches slots once someone's results validate
     // (a lap done), too late to see the green light in a session's first race.
-    auto cars = ReadReplayCars(ctx.base, tableBase.value_or(0), scrape.slotAddrs);
+    auto cars = ReadReplayCars(ctx.base, tableBase.value_or(0), state.slotAddrs);
     state.lapSplits.Observe(LapReadings(cars));
     bool wasRecording = state.replay.Recording();
-    auto raceStarted = ReadI32(ctx.base + offsets::RACE_STARTED_FLAG_OFF);  // the flag is the low byte
+    const bool raceStarted = ReadI32(ctx.base + offsets::RACE_STARTED_FLAG_OFF).value_or(0) & 0xff;  // the low byte
     auto wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                       std::chrono::steady_clock::now().time_since_epoch()).count();
     // a new race: drop the last one's roster, which is only cleared when a race is logged or the local clock goes
     // back -- an unlogged race this client only spectated left its racers in, and a seat's new driver was then
     // reported as that seat's old driver quitting
-    if (state.replay.Observe(raceStarted && (*raceStarted & 0xff) != 0, cars, state.lapSplits, wallMs)) {
+    if (state.replay.Observe(raceStarted, cars, state.lapSplits, wallMs)) {
         state.roster.Clear();
+        state.readMsTotal = state.readMsMax = 0;
+        state.readCount = 0;
+    }
+    if (state.replay.Recording()) {
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count();
+        state.readMsTotal += ms;
+        state.readMsMax = std::max(state.readMsMax, ms);
+        ++state.readCount;
     }
     if (state.replay.Recording() != wasRecording) {
         DebugLog(state.replay.Recording() ? L"replay: race start seen, recording" : L"replay: recording dropped");
     }
 
+    if (!resultsPoll) return;
+
+    // A racer's car info is read as they join the race: if they quit, it's
+    // wiped long before results settle (see RaceRoster).
     if (state.roster.Observe(scrape.present) && tableBase) {
         auto present = scrape.present;
         ResolveCarNames(ctx.base, *tableBase, present);
@@ -348,10 +375,18 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
             // race.players is final here (QUITs appended), so the replay's racers line up with results_roster
             if (auto replay = state.replay.Take(race.players, state.lapSplits)) {
                 auto gz = Gzip(replay->dump());
-                if (gz) race.replay_base64 = Base64(*gz);
+                const bool tooBig = gz && gz->size() > kMaxReplayBytes;
+                if (gz && !tooBig) race.replay_base64 = Base64(*gz);
                 DebugLog((L"replay: " + std::to_wstring((*replay)["t_ms"].size()) + L" samples, " +
-                          (gz ? std::to_wstring(gz->size()) + L" bytes gzipped" : std::wstring(L"gzip FAILED -- not sent")))
+                          (gz ? std::to_wstring(gz->size()) + L" bytes gzipped" + (tooBig ? L" -- TOO BIG, not sent" : L"")
+                              : std::wstring(L"gzip FAILED -- not sent")))
                              .c_str());
+                if (state.readCount > 0) {
+                    DebugLog((L"replay: reading the game took " + std::to_wstring(state.readMsTotal / state.readCount) +
+                              L" ms a poll on average, " + std::to_wstring(state.readMsMax) + L" ms at most, over " +
+                              std::to_wstring(state.readCount) + L" polls")
+                                 .c_str());
+                }
             } else {
                 DebugLog(L"replay: none recorded for this race");
             }
@@ -374,15 +409,21 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
         state.emitGate.ObserveEmpty();
     }
 
-    if (state.queuePending && std::chrono::steady_clock::now() >= state.nextFlushAt) {
+    // not mid-race: a slow network would leave a gap in the replay. raceStarted too, as a race that's quit stays
+    // Recording() until the next one starts
+    const bool racing = raceStarted && state.replay.Recording();
+    if (!racing && state.queuePending && std::chrono::steady_clock::now() >= state.nextFlushAt) {
         AttemptQueueFlush(ctx, state);
     }
+}
 
-    if (ApiConfigComplete(ctx.apiConfig) && !ctx.apiConfig.heartbeat_url.empty() &&
-        std::chrono::steady_clock::now() >= state.nextHeartbeatAt) {
-        state.nextHeartbeatAt = SecondsFromNow(kHeartbeatIntervalSeconds);
-        auto hb = PostHeartbeat(ctx.apiConfig);
+// Its own thread, so a slow network can't delay a poll. Owns `param`, its copy of the ApiConfig.
+DWORD WINAPI HeartbeatThreadMain(LPVOID param) {
+    std::unique_ptr<ApiConfig> config(static_cast<ApiConfig*>(param));
+    while (true) {
+        auto hb = PostHeartbeat(*config);
         if (!hb.ok) DebugLog((L"heartbeat failed: " + WidenAscii(hb.message)).c_str());
+        Sleep(static_cast<DWORD>(kHeartbeatIntervalSeconds * 1000));
     }
 }
 
@@ -422,6 +463,16 @@ void RunPollLoop(HMODULE hModule) {
     if (!ApiConfigComplete(ctx.apiConfig)) {
         DebugLog(L"API posting deferred this run: api-key.txt and/or remote config (wfracelog.com) unavailable "
                  L"-- races will be queued and sent on a future run once config loads");
+    }
+
+    if (ApiConfigComplete(ctx.apiConfig) && !ctx.apiConfig.heartbeat_url.empty()) {
+        auto config = std::make_unique<ApiConfig>(ctx.apiConfig);
+        if (HANDLE thread = CreateThread(nullptr, 0, HeartbeatThreadMain, config.get(), 0, nullptr)) {
+            config.release();  // the thread's now
+            CloseHandle(thread);
+        } else {
+            DebugLog(L"heartbeat thread FAILED to start");
+        }
     }
 
     WorkerLoopState state;
