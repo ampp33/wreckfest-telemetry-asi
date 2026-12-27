@@ -65,6 +65,24 @@ void SetHeadingDrift(ReplayCar& car, float fx, float fz, float vx, float vz) {
     car.drift_deg = d > 180 ? d - 360 : d <= -180 ? d + 360 : d;
 }
 
+ReplayCar WithoutRewind(const ReplayCar& car, ReplayCar again) {
+    constexpr float kRadiansPerDegree = 1 / 57.29578f;
+    constexpr float kRewoundSeconds = 0.040f;   // more than the car can move between the two reads
+    constexpr float kStillMps = 5 / 3.6f;       // slower, the direction is noise (see SetHeadingDrift) and a rewind hardly shows
+    const float speed = again.speed_kmh / 3.6f, vy = again.vertical_mps;
+    const float flat = std::sqrt(std::max(0.0f, speed * speed - vy * vy));
+    if (!car.has_car || !again.has_car || flat < kStillMps) return car;
+    const float course = (again.heading_deg + again.drift_deg) * kRadiansPerDegree;
+    const float vx = flat * std::sin(course), vz = flat * std::cos(course);
+    // seconds of travel from car to again, and how many of them really passed
+    const float ahead = ((again.x - car.x) * vx + (again.y - car.y) * vy + (again.z - car.z) * vz) / (speed * speed);
+    const float passed = car.race_clock_ms >= 0 && again.race_clock_ms >= 0 ? (again.race_clock_ms - car.race_clock_ms) / 1000.0f : 0;
+    if (ahead - passed < kRewoundSeconds) return car;
+    again.x -= vx * passed, again.y -= vy * passed, again.z -= vz * passed;
+    again.race_clock_ms = car.race_clock_ms, again.lap_start_ms = car.lap_start_ms;
+    return again;
+}
+
 std::vector<LapReading> LapReadings(const std::vector<ReplayCar>& cars) {
     std::vector<LapReading> out;
     out.reserve(cars.size());

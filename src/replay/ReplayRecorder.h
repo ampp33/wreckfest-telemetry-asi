@@ -51,6 +51,11 @@ void SetOrientation(ReplayCar& car, const std::array<float, 3>& right, const std
 // car's heading_deg and drift_deg from the x, z of its forward row (the third of offsets::SIM_ORIENTATION_OFF's rows) and of its velocity
 void SetHeadingDrift(ReplayCar& car, float fx, float fz, float vx, float vz);
 
+// `car`, or if it was read rewound, `again` (the same car read a few ms later) moved back to car's clock. Online the
+// game keeps putting each car back 50-300 ms for under 4 ms, several times a second (most likely replaying it from the
+// server's correction); a sample of that showed as a jump back and a snap forward (measured 2026-12-26).
+ReplayCar WithoutRewind(const ReplayCar& car, ReplayCar again);
+
 // The lap fields of `cars`, for the lap tracker (read once a tick, shared with the replay).
 std::vector<LapReading> LapReadings(const std::vector<ReplayCar>& cars);
 

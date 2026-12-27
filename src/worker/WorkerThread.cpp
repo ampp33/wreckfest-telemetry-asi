@@ -385,7 +385,7 @@ void RunOneTick(const PollContext& ctx, WorkerLoopState& state) {
                 if (state.readCount > 0) {
                     DebugLog((L"replay: reading the game took " + std::to_wstring(state.readMsTotal / state.readCount) +
                               L" ms a poll on average, " + std::to_wstring(state.readMsMax) + L" ms at most, over " +
-                              std::to_wstring(state.readCount) + L" polls")
+                              std::to_wstring(state.readCount) + L" polls (with the wait between the cars' two reads)")
                                  .c_str());
                 }
             } else {

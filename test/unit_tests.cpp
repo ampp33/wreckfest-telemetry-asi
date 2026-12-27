@@ -524,6 +524,30 @@ void TestHeadingDrift() {
     Check(c.drift_deg == 0, "SetHeadingDrift: nearly stopped (3.6 km/h) is 0");
 }
 
+void TestWithoutRewind() {
+    auto near = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+    // 30 m/s towards +x, pointing 10 degrees off it
+    auto at = [](float x, int clock) {
+        ReplayCar c = Car(0, 1, 0, 0, x);
+        c.speed_kmh = 108, c.heading_deg = 80, c.drift_deg = 10, c.race_clock_ms = clock, c.gear = 4;
+        return c;
+    };
+    ReplayCar rewound = at(97, 1000);   // 100 ms back
+    rewound.gear = 3;
+    ReplayCar c = WithoutRewind(rewound, at(100, 1000));
+    Check(near(c.x, 100) && c.gear == 4, "WithoutRewind: a rewound first read is replaced whole");
+    c = WithoutRewind(rewound, at(100.48f, 1016));
+    Check(near(c.x, 100) && near(c.z, 0) && c.race_clock_ms == 1000, "WithoutRewind: ...moved back to the first read's clock");
+    Check(near(WithoutRewind(at(100, 1000), at(100.96f, 1032)).x, 100), "WithoutRewind: ordinary driving keeps the first read");
+    Check(near(WithoutRewind(at(100, 1000), at(97, 1000)).x, 100), "WithoutRewind: a rewound second read is ignored");
+    ReplayCar unread = at(100, 1000);
+    unread.has_car = false;
+    Check(near(WithoutRewind(rewound, unread).x, 97), "WithoutRewind: no second read keeps the first");
+    ReplayCar still = at(100, 1000);
+    still.speed_kmh = 0;
+    Check(near(WithoutRewind(rewound, still).x, 97), "WithoutRewind: a stopped car keeps the first read");
+}
+
 void TestReplayRecorder() {
     ReplayRecorder rec;
     LapSplitTracker laps;   // fed the same tick's cars first, as the worker loop does
@@ -914,6 +938,7 @@ int main() {
     TestGameMode();
     TestRaceRoster();
     TestHeadingDrift();
+    TestWithoutRewind();
     TestReplayRecorder();
     TestReplayEncode();
     TestLapTrackerFromTheGreenLight();

@@ -1,5 +1,7 @@
 #include "replay/ReplayReader.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -14,6 +16,10 @@ namespace wreckfest_telemetry {
 using namespace offsets;
 
 namespace {
+
+// Between a car's two reads (see WithoutRewind). Replayed over three online recordings (250,000 polls), 4 ms took the
+// rewound samples from about 1% to 0.002% at most; longer gaps did no better.
+constexpr DWORD kRereadMs = 4;
 
 struct SimRef {
     uintptr_t sim;
@@ -139,6 +145,16 @@ std::vector<ReplayCar> ReadReplayCars(uintptr_t moduleBase, uintptr_t tableBase,
         if (sim != sims.end()) ReadLapRecord(moduleBase, sim->second.index, car);
         if (damageData && car.slot < damageCount) ReadDamage(damageData, car.slot, car);
         out.push_back(car);
+    }
+    if (std::none_of(out.begin(), out.end(), [](const ReplayCar& c) { return c.has_car; })) return out;
+    Sleep(kRereadMs);
+    for (auto& car : out) {
+        if (!car.has_car) continue;
+        const SimRef& sim = sims.at(car.slot);
+        ReplayCar again = car;
+        again.has_car = ReadCar(sim.sim, again);
+        ReadLapRecord(moduleBase, sim.index, again);
+        car = WithoutRewind(car, std::move(again));
     }
     return out;
 }
